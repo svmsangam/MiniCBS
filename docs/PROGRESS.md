@@ -33,7 +33,7 @@
 - [x] Add JSP and JSTL dependencies.
 - [x] Add Spring Boot testing dependency.
 
-### Remaining Tasks
+### Completed Foundation Checklist
 - [x] Configure PostgreSQL database through Docker Compose.
 - [x] Configure application properties using environment variables for credentials.
 - [x] Verify Maven tests against PostgreSQL.

@@ -1,0 +1,40 @@
+schema: spec-driven
+
+context: |
+  MiniCBS is an educational Mini Core Banking System, not a production banking platform.
+  Keep it a modular monolith using Java 17, Spring Boot 3.5.10, Maven, PostgreSQL,
+  Liquibase, Spring Data JPA, Spring MVC, and JSP/JSTL. REST APIs and JSP interfaces
+  must share the same service layer. Use BigDecimal for financial calculations.
+  Treat ACID transaction consistency, concurrency, idempotency, ledger integrity,
+  and auditability as core design concerns. Never claim that MiniCBS implements
+  Finacle or is production-ready.
+
+rules:
+  proposal:
+    - Explain the motivation and define the intended scope clearly.
+    - List explicit out-of-scope items, including work deferred to later phases where relevant.
+    - Identify dependencies, assumptions, and material risks.
+  specs:
+    - Specify observable system behavior and acceptance conditions without prescribing implementation details unnecessarily.
+    - Cover normal, exceptional, and boundary scenarios.
+  design:
+    - Explain the architecture, component responsibilities, and important request or data flows.
+    - Cover database changes and migrations, API contracts, error handling, and security where relevant.
+    - Explain important alternatives and trade-offs, especially for consistency, concurrency, idempotency, ledger integrity, and auditability.
+  tasks:
+    - Break work into incremental tasks that can be implemented and verified independently.
+    - Reference the relevant specification requirements for each task.
+    - Include implementation and relevant testing tasks, including failure and boundary coverage where applicable.
+
+operations:
+  apply:
+    guidance:
+      - Follow the approved design and task list; implement incrementally.
+      - Do not ask for permission for routine implementation details.
+      - Stop and explain the decision needed if work requires an architectural decision, a new dependency, or a scope change.
+      - Run relevant tests and report only results supported by actual execution.
+      - Update task completion status accurately as work is completed and verified.
+  archive:
+    guidance:
+      - Do not archive a change without explicit human approval.
+      - Before archiving, ensure verification and review are complete and report any remaining gaps.
