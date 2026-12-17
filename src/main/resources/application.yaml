@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: MiniCBS
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/minicbs}
+    username: ${DB_USERNAME:minicbs}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+  mvc:
+    view:
+      prefix: /WEB-INF/jsp/
+      suffix: .jsp
