@@ -3,16 +3,16 @@
 ## Project Status
 
 - Project: Mini Core Banking System
-- Current Phase: Phase 1 — Project Foundation
-- Overall Status: Phase 1 complete.
-- Last Updated: 2026-12-17
+- Current Phase: Phase 2 — Customer and Account Management
+- Overall Status: Customer profile slice implemented and tested; OpenSpec verification and review are pending.
+- Last Updated: 2026-12-18
 
 ## Phase Overview
 
 | Phase | Description | Status |
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
-| Phase 2 | Customer and Account Management | Not Started |
+| Phase 2 | Customer and Account Management | In Progress — customer profile slice implemented; account work not started |
 | Phase 3 | Financial Transaction Engine | Not Started |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
@@ -54,7 +54,7 @@
 
 - `compose.yaml` defines PostgreSQL 17 with a persistent named volume and readiness health check. `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, and `DB_PORT` are configurable through the environment; `DB_PASSWORD` is required by Compose.
 - `application.yaml` reads `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD` from the environment, defaults the URL and username for local development, enables Liquibase, and sets Hibernate schema handling to `validate`.
-- Liquibase is configured through `db/changelog/db.changelog-master.yaml`. The master changelog currently contains no changesets, so no banking schema was created in this phase.
+- Liquibase is configured through `db/changelog/db.changelog-master.yaml`. At Phase 1 completion it contained no feature changesets; the Phase 2 customer profile change now adds the first feature table.
 - `/health` returns HTTP 200 with `{"status":"UP"}`. It reports application process health only; it is not a dependency-aware readiness probe.
 - `ApiExceptionHandler` returns a generic RFC 9457-style problem response for unexpected REST exceptions and logs the exception server-side.
 - No customer, account, transaction, or ledger functionality was added.
@@ -68,9 +68,37 @@
 - Embedded Tomcat: `mvnw.cmd -q spring-boot:run` started successfully; `GET /` returned HTTP 200 and rendered the JSP content.
 - External deployment: packaged WAR deployed to Apache Tomcat 10.1 on Java 17; `GET /` returned HTTP 200 and rendered the JSP content. The temporary Tomcat container was removed.
 - `git diff --check`: passed with only Git line-ending notices for edited files.
+
+## Phase 2 — Customer Profile Slice
+
+Status: Implementation and task-level testing complete; independent OpenSpec verification and developer review are pending. Account management has not started.
+
+### Implemented
+
+- Added a customer profile entity and PostgreSQL Liquibase migration with optional middle name, free-text address, optional non-unique email/phone, `ACTIVE`/`INACTIVE` status, UTC timestamps, and JPA `@Version`.
+- Added service, request/response DTOs, and REST endpoints: `POST /api/customers`, `GET /api/customers/{id}`, and `PUT /api/customers/{id}`. Registration assigns `ACTIVE`; a supplied registration `status` is rejected with 400. Status changes are supported through update.
+- Added customer registration, details, and edit JSP pages under `WEB-INF/jsp/customers/`, using the same service as REST. Edit forms carry the version token and show conflict guidance.
+- Normalized server-generated timestamps to PostgreSQL's microsecond storage precision so immediate responses match subsequent reads.
+
+### Verification Results
+
+- `mvnw.cmd -q verify` with local `.env` variables and PostgreSQL 17: passed. Surefire reports 24 tests, 0 failures, 0 errors, 0 skipped, across repository, service, REST, concurrency, JSP MVC, and application context tests. This run was executed during the customer profile implementation.
+- Liquibase reported the customer changeset already applied; Hibernate initialized with `ddl-auto: validate` against PostgreSQL 17.10 during the full verification run.
+- PostgreSQL-backed REST tests passed for registration and update responses, Location, timestamps/version, field and status validation, unknown IDs, stale-at-load conflict preservation, and an after-load concurrent update rejected by `@Version` with the winner's values preserved.
+- Integration tests remove their generated customer records after each test; a PostgreSQL row-count check after the final suite confirmed the `customers` table was empty.
+- JSP MVC tests passed for registration default/status control, profile details, status updates, validation feedback, redirects, and stale-version conflict feedback.
+- Embedded Tomcat runtime check: `GET /customers/new` returned 200 and rendered the registration JSP; `/health` returned `UP`; a synthetic local profile was submitted through the form and the details and edit JSPs returned 200 with expected fields and controls. The temporary application process was stopped afterward.
+- External Tomcat deployment of the customer pages was not tested in this slice. Phase 1's recorded external WAR verification covered the foundation home page only.
+- `git diff --check`: passed; Git reported only line-ending normalization notices for edited text files. The final source diff was reviewed against the registration, retrieval, optimistic update, and JSP requirements.
+
+### Scope Notes
+
+- Customer endpoints and screens are unauthenticated educational functionality for synthetic local data. KYC, search/list, deletion, audit history, account relationships, and financial operations remain out of scope.
 ## Phase 2 — Customer and Account Management
 
-Status: Not Started.
+### Account Management
+
+Status: Not Started; no account entities, relationships, APIs, or screens have been implemented.
 
 ## Phase 3 — Financial Transaction Engine
 
@@ -100,7 +128,7 @@ Status: Not Started.
 
 ## Development Notes
 
-- No business modules have been implemented yet.
-- Liquibase created its database history table; no business tables or schema changesets have been created.
+- Customer profile registration, retrieval, and update are implemented on the Phase 2 branch; account, transaction, and ledger modules remain unimplemented.
+- Liquibase created the customer table through the Phase 2 changeset; Hibernate validates the migrated schema at startup.
 - Foundation startup and health endpoint have been verified.
 - All phases require explicit developer approval before proceeding.
