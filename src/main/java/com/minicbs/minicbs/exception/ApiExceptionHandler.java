@@ -11,6 +11,8 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.exception.CustomerVersionConflictException;
+import com.minicbs.minicbs.account.exception.AccountConflictException;
+import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -33,6 +35,16 @@ public class ApiExceptionHandler {
     @ExceptionHandler(CustomerNotFoundException.class)
     public ProblemDetail handleCustomerNotFound(CustomerNotFoundException exception) {
         return problem(HttpStatus.NOT_FOUND, "Customer not found", exception.getMessage());
+    }
+
+    @ExceptionHandler(AccountNotFoundException.class)
+    public ProblemDetail handleAccountNotFound(AccountNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Account not found", exception.getMessage());
+    }
+
+    @ExceptionHandler(AccountConflictException.class)
+    public ProblemDetail handleAccountConflict(AccountConflictException exception) {
+        return problem(HttpStatus.CONFLICT, "Account update conflict", exception.getMessage());
     }
 
     @ExceptionHandler({CustomerVersionConflictException.class, OptimisticLockingFailureException.class,

@@ -5,7 +5,7 @@
 - Project: Mini Core Banking System
 - Current Phase: Phase 2 — Customer and Account Management
 - Overall Status: Customer profile slice implemented and tested; OpenSpec verification and review are pending.
-- Last Updated: 2026-12-18
+- Last Updated: 2026-12-21
 
 ## Phase Overview
 
@@ -98,7 +98,22 @@ Status: Implementation and task-level testing complete; independent OpenSpec ver
 
 ### Account Management
 
-Status: Not Started; no account entities, relationships, APIs, or screens have been implemented.
+Status: Complete; account persistence, service, REST, and JSP slices implemented and reviewed.
+
+#### Implemented
+
+- Added savings/current account types and ACTIVE/SUSPENDED lifecycle, mandatory customer relationship, immutable sequence-generated account number, zero `BigDecimal` balance, timestamps, and optimistic version.
+- Added Liquibase account table and account-number sequence with customer foreign key, uniqueness, type/status and nonnegative-balance constraints, and rollback. Hibernate validates the migrated PostgreSQL schema.
+- Added shared transactional account service and REST endpoints for account creation, retrieval, balance queries, and versioned activation/suspension. Account creation and reactivation require an ACTIVE customer under a customer-row lock.
+- Added API validation that rejects client-supplied server-managed create fields and currency selection with HTTP 400. Account balances use one system-wide currency; multi-currency support remains out of scope.
+- Added JSP account creation and details/status screens using the shared account service, with form validation and stale/customer-status conflict feedback. Added an account-opening link to the home page.
+
+#### Verification Results
+
+- `mvnw.cmd -q verify` with PostgreSQL 17: passed; 56 tests with 0 failures, 0 errors, 0 skipped. Liquibase applied the account migration and Hibernate initialized with `ddl-auto: validate`.
+- Focused account suite, `.\mvnw.cmd -q '-Dtest=Account*Test' test`: passed, 25 tests with 0 failures, 0 errors, 0 skipped. Coverage includes REST status/Location and validation responses, both account types, unique account numbers, decimal balance scale, inactive and unknown customers, version conflicts, concurrent sequence allocation, and customer/account lifecycle locking.
+- Focused JSP suite, `.\mvnw.cmd -q -Dtest=AccountPageControllerTest test`: passed, 7 tests with 0 failures, 0 errors, 0 skipped. Coverage includes form rendering and validation, valid account creation, inactive/unknown customer feedback, status changes, and stale/inactive-customer activation conflicts.
+- Account migration, REST, JSP, customer-locking, optimistic concurrency, and existing customer behavior passed together in full verification.
 
 ## Phase 3 — Financial Transaction Engine
 
