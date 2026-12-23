@@ -1,0 +1,78 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-create-accounts
+      author: minicbs
+      changes:
+        - createSequence:
+            sequenceName: account_number_seq
+            startValue: 1
+            incrementBy: 1
+        - createTable:
+            tableName: accounts
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    primaryKeyName: pk_accounts
+                    nullable: false
+              - column:
+                  name: account_number
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+                    unique: true
+                    uniqueConstraintName: uq_accounts_account_number
+              - column:
+                  name: customer_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_accounts_customer
+                    references: customers(id)
+              - column:
+                  name: account_type
+                  type: VARCHAR(16)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: status
+                  type: VARCHAR(9)
+                  defaultValue: ACTIVE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: balance
+                  type: NUMERIC(19,2)
+                  defaultValueNumeric: 0.00
+                  constraints:
+                    nullable: false
+              - column:
+                  name: opened_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: version
+                  type: BIGINT
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+        - sql:
+            sql: ALTER TABLE accounts ADD CONSTRAINT ck_accounts_type CHECK (account_type IN ('SAVINGS', 'CURRENT'))
+        - sql:
+            sql: ALTER TABLE accounts ADD CONSTRAINT ck_accounts_status CHECK (status IN ('ACTIVE', 'SUSPENDED'))
+        - sql:
+            sql: ALTER TABLE accounts ADD CONSTRAINT ck_accounts_balance_nonnegative CHECK (balance >= 0)
+      rollback:
+        - dropTable:
+            tableName: accounts
+        - dropSequence:
+            sequenceName: account_number_seq

@@ -207,7 +207,7 @@ For every feature, follow this workflow:
 2. Identify the engineering problem.
 3. Discuss the proposed implementation.
 4. Explain alternative approaches and trade-offs.
-5. Wait for developer approval before major implementation.
+5. Obtain developer approval before implementation begins; obtain approval before architectural or scope changes and before final archival.
 6. Implement the feature.
 7. Run relevant tests.
 8. Review the implementation.
@@ -217,6 +217,16 @@ For every feature, follow this workflow:
 Do not generate the entire application in one operation.
 
 Do not move to another implementation phase without explicit developer approval.
+
+### OpenSpec and Git workflow
+
+- For each feature or significant change, follow OpenSpec Explore → Propose → Apply → Verify → Archive. Obtain approval of the proposal before implementation begins.
+- Within the approved scope, handle routine implementation details independently. Do not interrupt for decisions already covered by `AGENTS.md`, `openspec/config.yaml`, approved designs, or project documentation.
+- Work on the existing phase-specific branch. Never develop directly on `master`; do not commit, merge, or push without explicit authorization.
+- Keep each feature within its designated OpenSpec change and phase branch. Avoid unrelated modifications.
+- Use `$openspec-verify-change` and `$minicbs-verify` where appropriate. Base verification claims on actual evidence and tests executed.
+- Keep explanations and progress reports concise. Consult `AGENTS.md`, `openspec/config.yaml`, and project documentation before asking questions already answered there.
+- Completion reports must summarize changed files, completed tasks, tests and verification results, and outstanding issues or decisions.
 
 ## 9. Mentoring Requirements
 
