@@ -125,7 +125,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void withdrawalRollsBackWhenLedgerEntryPersistenceFailsAfterTransactionSave() {
         Baseline baseline = captureBaseline();
-        installLedgerEntryInsertTrigger();
+        installWithdrawalLedgerEntryTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
@@ -159,10 +159,13 @@ class FinancialTransactionRollbackIntegrationTest {
     }
 
     private void installTransactionInsertTrigger() {
+        String fingerprintPrefix = account.getId() + ":";
         jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_transaction_insert() "
                 + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-                + "RAISE EXCEPTION 'forced transaction insert failure' USING ERRCODE='23514'; "
-                + "END $$");
+                + "IF NEW.request_fingerprint LIKE 'DEPOSIT:" + fingerprintPrefix + "%' "
+                + "OR NEW.request_fingerprint LIKE 'WITHDRAWAL:" + fingerprintPrefix + "%' THEN "
+                + "RAISE EXCEPTION 'forced transaction insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
         jdbcTemplate.execute("CREATE TRIGGER tr_fail_transaction_insert "
                 + "BEFORE INSERT ON financial_transactions "
                 + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_transaction_insert()");
@@ -170,9 +173,24 @@ class FinancialTransactionRollbackIntegrationTest {
 
     private void installLedgerEntryInsertTrigger() {
         jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
-                + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-                + "RAISE EXCEPTION 'forced ledger entry insert failure' USING ERRCODE='23514'; "
-                + "END $$");
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE customer_mapping_id BIGINT; clearing_mapping_id BIGINT; BEGIN "
+                + "SELECT id INTO customer_mapping_id FROM ledger_accounts WHERE account_id = " + account.getId() + " LIMIT 1; "
+                + "SELECT id INTO clearing_mapping_id FROM ledger_accounts WHERE code = 'CASH_CLEARING' LIMIT 1; "
+                + "IF NEW.ledger_account_id = customer_mapping_id OR NEW.ledger_account_id = clearing_mapping_id THEN "
+                + "RAISE EXCEPTION 'forced ledger entry insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
+                + "BEFORE INSERT ON ledger_entries "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
+    }
+
+    private void installWithdrawalLedgerEntryTrigger() {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE clearing_mapping_id BIGINT; BEGIN "
+                + "SELECT id INTO clearing_mapping_id FROM ledger_accounts WHERE code = 'CASH_CLEARING' LIMIT 1; "
+                + "IF NEW.ledger_account_id = clearing_mapping_id AND NEW.direction = 'CREDIT' THEN "
+                + "RAISE EXCEPTION 'forced clearing credit insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
         jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
                 + "BEFORE INSERT ON ledger_entries "
                 + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
