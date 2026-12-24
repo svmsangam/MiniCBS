@@ -10,7 +10,6 @@ import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
-import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -20,7 +19,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -28,8 +26,6 @@ import java.time.Instant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
 
 @SpringBootTest
 class FinancialTransactionRollbackIntegrationTest {
@@ -42,15 +38,12 @@ class FinancialTransactionRollbackIntegrationTest {
     @Autowired private FinancialTransactionService transactionService;
     @Autowired private JdbcTemplate jdbcTemplate;
 
-    @MockitoSpyBean private FinancialTransactionRepository transactionRepositorySpy;
-    @MockitoSpyBean private LedgerEntryRepository ledgerEntryRepositorySpy;
-    @MockitoSpyBean private AccountRepository accountRepositorySpy;
-
     private Customer customer;
     private Account account;
 
     @BeforeEach
     void createCustomerAccountAndLedgerMapping() {
+        removeRollbackTriggers();
         Instant now = Instant.now();
         customer = new Customer();
         customer.setFirstName("Rollback");
@@ -79,14 +72,13 @@ class FinancialTransactionRollbackIntegrationTest {
 
     @AfterEach
     void removeTestRecords() {
+        removeRollbackTriggers();
         if (account != null) {
-            String accountKeyPrefix = "%-INTERNAL-" + account.getId() + "-%";
             jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id IN "
-                    + "(SELECT id FROM financial_transactions WHERE idempotency_key LIKE ?)", accountKeyPrefix);
-            jdbcTemplate.update("DELETE FROM financial_transactions WHERE idempotency_key LIKE ?", accountKeyPrefix);
-        }
-
-        if (account != null) {
+                    + "(SELECT id FROM financial_transactions WHERE idempotency_key LIKE ?)",
+                    "%-INTERNAL-" + account.getId() + "-%");
+            jdbcTemplate.update("DELETE FROM financial_transactions WHERE idempotency_key LIKE ?",
+                    "%-INTERNAL-" + account.getId() + "-%");
             ledgerAccountRepository.findByAccountId(account.getId())
                     .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
             accountRepository.deleteById(account.getId());
@@ -97,9 +89,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void depositRollsBackWhenTransactionPersistenceFails() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced transaction persistence failure"))
-                .when(transactionRepositorySpy).saveAndFlush(any(FinancialTransaction.class));
+        installTransactionInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
@@ -111,9 +101,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void withdrawalRollsBackWhenTransactionPersistenceFails() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced transaction persistence failure"))
-                .when(transactionRepositorySpy).saveAndFlush(any(FinancialTransaction.class));
+        installTransactionInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
@@ -125,9 +113,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void depositRollsBackWhenLedgerEntryPersistenceFailsAfterTransactionSave() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced ledger persistence failure"))
-                .when(ledgerEntryRepositorySpy).saveAllAndFlush(any());
+        installLedgerEntryInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
@@ -139,9 +125,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void withdrawalRollsBackWhenLedgerEntryPersistenceFailsAfterTransactionSave() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced ledger persistence failure"))
-                .when(ledgerEntryRepositorySpy).saveAllAndFlush(any());
+        installLedgerEntryInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
@@ -153,9 +137,7 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void depositRollsBackWhenAccountBalancePersistenceFailsAfterLedgerWrites() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced account persistence failure"))
-                .when(accountRepositorySpy).saveAndFlush(any(Account.class));
+        installAccountUpdateTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
@@ -167,15 +149,53 @@ class FinancialTransactionRollbackIntegrationTest {
     @Test
     void withdrawalRollsBackWhenAccountBalancePersistenceFailsAfterLedgerWrites() {
         Baseline baseline = captureBaseline();
-
-        doThrow(new DataIntegrityViolationException("forced account persistence failure"))
-                .when(accountRepositorySpy).saveAndFlush(any(Account.class));
+        installAccountUpdateTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
+    }
+
+    private void installTransactionInsertTrigger() {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_transaction_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "RAISE EXCEPTION 'forced transaction insert failure' USING ERRCODE='23514'; "
+                + "END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_transaction_insert "
+                + "BEFORE INSERT ON financial_transactions "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_transaction_insert()");
+    }
+
+    private void installLedgerEntryInsertTrigger() {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "RAISE EXCEPTION 'forced ledger entry insert failure' USING ERRCODE='23514'; "
+                + "END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
+                + "BEFORE INSERT ON ledger_entries "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
+    }
+
+    private void installAccountUpdateTrigger() {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_account_update() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "IF NEW.id = " + account.getId() + " THEN "
+                + "RAISE EXCEPTION 'forced account update failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_account_update "
+                + "BEFORE UPDATE ON accounts "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_account_update()");
+    }
+
+    private void removeRollbackTriggers() {
+        jdbcTemplate.execute("DROP TRIGGER IF EXISTS tr_fail_transaction_insert ON financial_transactions");
+        jdbcTemplate.execute("DROP TRIGGER IF EXISTS tr_fail_ledger_entry_insert ON ledger_entries");
+        jdbcTemplate.execute("DROP TRIGGER IF EXISTS tr_fail_account_update ON accounts");
+        jdbcTemplate.execute("DROP FUNCTION IF EXISTS minicbs_fail_transaction_insert()");
+        jdbcTemplate.execute("DROP FUNCTION IF EXISTS minicbs_fail_ledger_entry_insert()");
+        jdbcTemplate.execute("DROP FUNCTION IF EXISTS minicbs_fail_account_update()");
     }
 
     private Baseline captureBaseline() {
