@@ -7,7 +7,10 @@ import com.minicbs.minicbs.account.entity.AccountStatus;
 import com.minicbs.minicbs.account.entity.AccountType;
 import com.minicbs.minicbs.account.exception.AccountConflictException;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
+import com.minicbs.minicbs.account.entity.LedgerAccount;
+import com.minicbs.minicbs.account.entity.LedgerAccountType;
 import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
@@ -29,11 +32,16 @@ public class AccountService {
     private static final BigDecimal ZERO_BALANCE = new BigDecimal("0.00");
 
     private final AccountRepository accountRepository;
+    private final LedgerAccountRepository ledgerAccountRepository;
     private final CustomerRepository customerRepository;
     private final Clock clock;
 
-    public AccountService(AccountRepository accountRepository, CustomerRepository customerRepository, Clock clock) {
+    public AccountService(AccountRepository accountRepository,
+                          LedgerAccountRepository ledgerAccountRepository,
+                          CustomerRepository customerRepository,
+                          Clock clock) {
         this.accountRepository = accountRepository;
+        this.ledgerAccountRepository = ledgerAccountRepository;
         this.customerRepository = customerRepository;
         this.clock = clock;
     }
@@ -55,7 +63,15 @@ public class AccountService {
         account.setBalance(ZERO_BALANCE);
         account.setOpenedAt(now);
         account.setUpdatedAt(now);
-        return new AccountResponse(accountRepository.saveAndFlush(account));
+
+        Account savedAccount = accountRepository.saveAndFlush(account);
+        LedgerAccount ledgerAccount = new LedgerAccount();
+        ledgerAccount.setAccount(savedAccount);
+        ledgerAccount.setCode("CUSTOMER-" + savedAccount.getId());
+        ledgerAccount.setAccountType(LedgerAccountType.CUSTOMER);
+        ledgerAccountRepository.saveAndFlush(ledgerAccount);
+
+        return new AccountResponse(savedAccount);
     }
 
     @Transactional(readOnly = true)

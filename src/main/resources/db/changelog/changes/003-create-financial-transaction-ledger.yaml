@@ -1,0 +1,189 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-create-financial-transaction-ledger
+      author: minicbs
+      changes:
+        - createTable:
+            tableName: financial_transactions
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    primaryKeyName: pk_financial_transactions
+                    nullable: false
+              - column:
+                  name: transaction_type
+                  type: VARCHAR(16)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: amount
+                  type: NUMERIC(19,2)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: status
+                  type: VARCHAR(16)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: idempotency_key
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+                    unique: true
+                    uniqueConstraintName: uq_financial_transactions_idempotency_key
+              - column:
+                  name: request_fingerprint
+                  type: VARCHAR(512)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: reverses_transaction_id
+                  type: BIGINT
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+        - addForeignKeyConstraint:
+            constraintName: fk_financial_transactions_reverses
+            baseTableName: financial_transactions
+            baseColumnNames: reverses_transaction_id
+            referencedTableName: financial_transactions
+            referencedColumnNames: id
+        - addUniqueConstraint:
+            constraintName: uq_financial_transactions_reversal
+            tableName: financial_transactions
+            columnNames: reverses_transaction_id
+        - sql:
+            sql: ALTER TABLE financial_transactions ADD CONSTRAINT ck_financial_transactions_type CHECK (transaction_type IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER', 'REVERSAL'))
+        - sql:
+            sql: ALTER TABLE financial_transactions ADD CONSTRAINT ck_financial_transactions_status CHECK (status IN ('COMPLETED'))
+        - sql:
+            sql: ALTER TABLE financial_transactions ADD CONSTRAINT ck_financial_transactions_amount_positive CHECK (amount > 0)
+        - createIndex:
+            tableName: financial_transactions
+            indexName: ix_financial_transactions_created_id
+            columns:
+              - column:
+                  name: created_at
+                  descending: true
+              - column:
+                  name: id
+                  descending: true
+        - createTable:
+            tableName: ledger_accounts
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    primaryKeyName: pk_ledger_accounts
+                    nullable: false
+              - column:
+                  name: account_id
+                  type: BIGINT
+              - column:
+                  name: code
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+                    unique: true
+                    uniqueConstraintName: uq_ledger_accounts_code
+              - column:
+                  name: account_type
+                  type: VARCHAR(16)
+                  constraints:
+                    nullable: false
+        - addForeignKeyConstraint:
+            constraintName: fk_ledger_accounts_account
+            baseTableName: ledger_accounts
+            baseColumnNames: account_id
+            referencedTableName: accounts
+            referencedColumnNames: id
+        - addUniqueConstraint:
+            constraintName: uq_ledger_accounts_account
+            tableName: ledger_accounts
+            columnNames: account_id
+        - sql:
+            sql: ALTER TABLE ledger_accounts ADD CONSTRAINT ck_ledger_accounts_type CHECK (account_type IN ('CUSTOMER', 'CASH_CLEARING'))
+        - sql:
+            sql: ALTER TABLE ledger_accounts ADD CONSTRAINT ck_ledger_accounts_mapping CHECK ((account_type = 'CUSTOMER' AND account_id IS NOT NULL) OR (account_type = 'CASH_CLEARING' AND account_id IS NULL))
+        - insert:
+            tableName: ledger_accounts
+            columns:
+              - column:
+                  name: account_id
+                  value: null
+              - column:
+                  name: code
+                  value: CASH_CLEARING
+              - column:
+                  name: account_type
+                  value: CASH_CLEARING
+        - sql:
+            sql: INSERT INTO ledger_accounts (account_id, code, account_type) SELECT id, 'CUSTOMER-' || id, 'CUSTOMER' FROM accounts
+        - createTable:
+            tableName: ledger_entries
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    primaryKeyName: pk_ledger_entries
+                    nullable: false
+              - column:
+                  name: transaction_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_ledger_entries_transaction
+                    references: financial_transactions(id)
+              - column:
+                  name: ledger_account_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_ledger_entries_ledger_account
+                    references: ledger_accounts(id)
+              - column:
+                  name: amount
+                  type: NUMERIC(19,2)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: direction
+                  type: VARCHAR(6)
+                  constraints:
+                    nullable: false
+        - sql:
+            sql: ALTER TABLE ledger_entries ADD CONSTRAINT ck_ledger_entries_direction CHECK (direction IN ('DEBIT', 'CREDIT'))
+        - sql:
+            sql: ALTER TABLE ledger_entries ADD CONSTRAINT ck_ledger_entries_amount_positive CHECK (amount > 0)
+        - createIndex:
+            tableName: ledger_entries
+            indexName: ix_ledger_entries_transaction
+            columns:
+              - column:
+                  name: transaction_id
+        - createIndex:
+            tableName: ledger_entries
+            indexName: ix_ledger_entries_ledger_account
+            columns:
+              - column:
+                  name: ledger_account_id
+      rollback:
+        - dropTable:
+            tableName: ledger_entries
+        - dropTable:
+            tableName: ledger_accounts
+        - dropTable:
+            tableName: financial_transactions

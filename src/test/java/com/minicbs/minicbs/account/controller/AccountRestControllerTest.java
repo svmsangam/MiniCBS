@@ -3,7 +3,10 @@ package com.minicbs.minicbs.account.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minicbs.minicbs.account.entity.Account;
+import com.minicbs.minicbs.account.entity.LedgerAccount;
 import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.account.service.AccountService;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
@@ -14,6 +17,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
@@ -23,6 +28,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -37,6 +45,10 @@ class AccountRestControllerTest {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private AccountRepository accountRepository;
+    @Autowired private LedgerAccountRepository ledgerAccountRepository;
+    @Autowired private AccountService accountService;
+
+    @MockitoSpyBean private LedgerAccountRepository ledgerAccountRepositorySpy;
 
     private final List<Long> createdAccountIds = new ArrayList<>();
     private Long customerId;
@@ -54,6 +66,9 @@ class AccountRestControllerTest {
 
     @AfterEach
     void removeTestRecords() {
+        createdAccountIds.forEach(accountId ->
+                ledgerAccountRepository.findByAccountId(accountId)
+                        .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId())));
         createdAccountIds.forEach(accountRepository::deleteById);
         createdAccountIds.clear();
         if (customerId != null) {
@@ -81,6 +96,43 @@ class AccountRestControllerTest {
         createdAccountIds.add(accountId);
         assertEquals("/api/accounts/" + accountId, result.getResponse().getHeader("Location"));
         assertNotNull(body.get("accountNumber").asText());
+    }
+
+    @Test
+    void successfulCreationCreatesExactlyOneCustomerLedgerMapping() throws Exception {
+        Long accountId = createAccount("SAVINGS");
+
+        var mappings = ledgerAccountRepository.findAll().stream()
+                .filter(mapping -> mapping.getAccount() != null
+                        && mapping.getAccount().getId().equals(accountId))
+                .toList();
+
+        assertEquals(1, mappings.size());
+        assertEquals("CUSTOMER-" + accountId, mappings.get(0).getCode());
+        assertEquals(com.minicbs.minicbs.account.entity.LedgerAccountType.CUSTOMER,
+                mappings.get(0).getAccountType());
+        assertEquals(accountId, mappings.get(0).getAccount().getId());
+    }
+
+    @Test
+    void ledgerPersistenceFailureRollsBackAccountAndLedgerRecords() {
+        long accountCountBefore = accountRepository.count();
+        long customerMappingCountBefore = ledgerAccountRepository.findAll().stream()
+                .filter(mapping -> mapping.getAccount() != null)
+                .count();
+
+        doThrow(new DataIntegrityViolationException("forced ledger persistence failure"))
+                .when(ledgerAccountRepositorySpy)
+                .saveAndFlush(any(LedgerAccount.class));
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> accountService.create(customerId, com.minicbs.minicbs.account.entity.AccountType.SAVINGS));
+
+        assertEquals(accountCountBefore, accountRepository.count());
+        assertEquals(customerMappingCountBefore,
+                ledgerAccountRepository.findAll().stream()
+                        .filter(mapping -> mapping.getAccount() != null)
+                        .count());
     }
 
     @Test

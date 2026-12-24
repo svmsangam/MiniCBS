@@ -7,6 +7,8 @@ import com.minicbs.minicbs.account.entity.AccountType;
 import com.minicbs.minicbs.account.exception.AccountConflictException;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.account.entity.LedgerAccount;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
@@ -36,13 +38,14 @@ class AccountServiceTest {
     private static final Instant NOW = Instant.parse("2026-03-01T10:15:30.123456Z");
 
     @Mock private AccountRepository accountRepository;
+    @Mock private LedgerAccountRepository ledgerAccountRepository;
     @Mock private CustomerRepository customerRepository;
 
     private AccountService accountService;
 
     @BeforeEach
     void setUp() {
-        accountService = new AccountService(accountRepository, customerRepository,
+        accountService = new AccountService(accountRepository, ledgerAccountRepository, customerRepository,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -69,6 +72,36 @@ class AccountServiceTest {
         assertEquals(NOW, response.getOpenedAt());
         assertEquals(NOW, response.getUpdatedAt());
         assertEquals(0L, response.getVersion());
+
+        org.mockito.ArgumentCaptor<LedgerAccount> ledgerCaptor =
+                org.mockito.ArgumentCaptor.forClass(LedgerAccount.class);
+        verify(ledgerAccountRepository).saveAndFlush(ledgerCaptor.capture());
+        LedgerAccount ledgerAccount = ledgerCaptor.getValue();
+        assertEquals(51L, ledgerAccount.getAccount().getId());
+        assertEquals("CUSTOMER-51", ledgerAccount.getCode());
+        assertEquals(com.minicbs.minicbs.account.entity.LedgerAccountType.CUSTOMER,
+                ledgerAccount.getAccountType());
+    }
+
+    @Test
+    void createPropagatesLedgerPersistenceFailureAfterAccountSave() {
+        Customer customer = customer(25L, CustomerStatus.ACTIVE);
+        when(customerRepository.findByIdForUpdate(25L)).thenReturn(Optional.of(customer));
+        when(accountRepository.nextAccountNumberValue()).thenReturn(7L);
+        when(accountRepository.saveAndFlush(any(Account.class))).thenAnswer(invocation -> {
+            Account saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 51L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+        when(ledgerAccountRepository.saveAndFlush(any(LedgerAccount.class)))
+                .thenThrow(new IllegalStateException("ledger persistence failed"));
+
+        assertThrows(IllegalStateException.class,
+                () -> accountService.create(25L, AccountType.SAVINGS));
+
+        verify(accountRepository).saveAndFlush(any(Account.class));
+        verify(ledgerAccountRepository).saveAndFlush(any(LedgerAccount.class));
     }
 
     @Test

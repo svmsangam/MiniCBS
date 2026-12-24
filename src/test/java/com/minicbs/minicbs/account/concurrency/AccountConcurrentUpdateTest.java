@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minicbs.minicbs.account.entity.Account;
 import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
@@ -52,6 +53,7 @@ class AccountConcurrentUpdateTest {
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private AccountRepository accountRepository;
+    @Autowired private LedgerAccountRepository ledgerAccountRepository;
     @Autowired private PlatformTransactionManager transactionManager;
 
     private Long customerId;
@@ -75,7 +77,11 @@ class AccountConcurrentUpdateTest {
 
     @AfterEach
     void removeTestRecords() {
-        if (accountId != null) accountRepository.deleteById(accountId);
+        if (accountId != null) {
+            ledgerAccountRepository.findByAccountId(accountId)
+                    .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
+            accountRepository.deleteById(accountId);
+        }
         if (customerId != null) customerRepository.deleteById(customerId);
     }
 
