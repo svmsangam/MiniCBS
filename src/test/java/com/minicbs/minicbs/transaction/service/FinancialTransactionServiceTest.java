@@ -165,7 +165,7 @@ class FinancialTransactionServiceTest {
                 new BigDecimal("99999999999999999.98"));
         when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
 
-        assertThrows(TransactionValidationException.class,
+        assertThrows(TransactionConflictException.class,
                 () -> service.deposit(51L, new BigDecimal("0.02")));
 
         assertEquals(new BigDecimal("99999999999999999.98"), account.getBalance());

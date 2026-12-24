@@ -61,7 +61,7 @@ public class FinancialTransactionService {
 
         BigDecimal resultingBalance = account.getBalance().add(normalizedAmount);
         if (resultingBalance.compareTo(MAX_AMOUNT) > 0) {
-            throw new TransactionValidationException("Deposit would exceed NUMERIC(19,2) balance precision.");
+            throw new TransactionConflictException("Deposit would exceed NUMERIC(19,2) balance precision.");
         }
 
         LedgerAccount customerLedger = ledgerAccountRepository.findByAccountId(accountId)

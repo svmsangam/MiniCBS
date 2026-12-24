@@ -101,9 +101,10 @@ class FinancialTransactionServiceIntegrationTest {
     void depositActiveAccountUpdatesBalanceAndCreatesBalancedEntries() {
         FinancialTransactionResponse response = transactionService.deposit(account.getId(), new BigDecimal("25.50"));
 
+        createdTransactionIds.add(response.getId());
+
         Account loaded = accountRepository.findById(account.getId()).orElseThrow();
         assertEquals(new BigDecimal("125.50"), loaded.getBalance());
-        createdTransactionIds.add(response.getId());
         assertDepositPosting(response.getId());
     }
 
@@ -114,9 +115,10 @@ class FinancialTransactionServiceIntegrationTest {
 
         FinancialTransactionResponse response = transactionService.deposit(account.getId(), new BigDecimal("25.50"));
 
+        createdTransactionIds.add(response.getId());
+
         assertEquals(new BigDecimal("125.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
-        createdTransactionIds.add(response.getId());
         assertDepositPosting(response.getId());
     }
 
@@ -124,9 +126,10 @@ class FinancialTransactionServiceIntegrationTest {
     void withdrawalActiveAccountUpdatesBalanceAndCreatesBalancedEntries() {
         FinancialTransactionResponse response = transactionService.withdraw(account.getId(), new BigDecimal("25.50"));
 
+        createdTransactionIds.add(response.getId());
+
         assertEquals(new BigDecimal("74.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
-        createdTransactionIds.add(response.getId());
         assertWithdrawalPosting(response.getId());
     }
 
@@ -169,20 +172,22 @@ class FinancialTransactionServiceIntegrationTest {
         account.setBalance(new BigDecimal("99999999999999999.98"));
         account = accountRepository.saveAndFlush(account);
         long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
-        assertThrows(TransactionValidationException.class,
+        assertThrows(TransactionConflictException.class,
                 () -> transactionService.deposit(account.getId(), new BigDecimal("0.02")));
 
         assertEquals(new BigDecimal("99999999999999999.98"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
         assertEquals(transactionCountBefore, transactionRepository.count());
-        assertEquals(0, ledgerEntryRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
     }
 
     @Test
     void ledgerPersistenceFailureRollsBackBalanceTransactionAndEntries() {
         long balanceBefore = 100;
         long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         doThrow(new DataIntegrityViolationException("forced ledger persistence failure"))
                 .when(ledgerEntryRepositorySpy)
@@ -194,7 +199,7 @@ class FinancialTransactionServiceIntegrationTest {
         assertEquals(BigDecimal.valueOf(balanceBefore).setScale(2),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
         assertEquals(transactionCountBefore, transactionRepository.count());
-        assertEquals(0, ledgerEntryRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
     }
 
     private void assertDepositPosting(Long transactionId) {
