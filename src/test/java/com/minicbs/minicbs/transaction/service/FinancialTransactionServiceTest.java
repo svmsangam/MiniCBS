@@ -84,6 +84,30 @@ class FinancialTransactionServiceTest {
     }
 
     @Test
+    void depositUsesUuidBasedTemporaryInternalKey() {
+        Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
+        when(ledgerAccountRepository.findByAccountId(51L)).thenReturn(Optional.of(customer));
+        when(ledgerAccountRepository.findByCode("CASH_CLEARING")).thenReturn(Optional.of(clearing));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 804L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(804L)).thenAnswer(invocation -> balancedEntries(1.00));
+
+        service.deposit(51L, new BigDecimal("1.00"));
+
+        ArgumentCaptor<FinancialTransaction> captor = ArgumentCaptor.forClass(FinancialTransaction.class);
+        verify(transactionRepository).saveAndFlush(captor.capture());
+        String suffix = captor.getValue().getIdempotencyKey().substring("DEPOSIT-INTERNAL-51-".length());
+        java.util.UUID.fromString(suffix);
+    }
+
+    @Test
     void withdrawalSucceedsForActiveAccountWithSufficientFunds() {
         Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
         LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
@@ -133,6 +157,20 @@ class FinancialTransactionServiceTest {
         }
         verify(accountRepository, never()).findByIdForUpdate(any());
         verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+    }
+
+    @Test
+    void depositRejectsBalanceOverflowBeforePosting() {
+        Account account = account(AccountStatus.ACTIVE,
+                new BigDecimal("99999999999999999.98"));
+        when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
+
+        assertThrows(TransactionValidationException.class,
+                () -> service.deposit(51L, new BigDecimal("0.02")));
+
+        assertEquals(new BigDecimal("99999999999999999.98"), account.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
     }
 
     @Test

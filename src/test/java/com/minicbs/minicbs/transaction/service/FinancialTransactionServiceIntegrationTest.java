@@ -28,6 +28,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,6 +51,7 @@ class FinancialTransactionServiceIntegrationTest {
 
     private Customer customer;
     private Account account;
+    private final List<Long> createdTransactionIds = new ArrayList<>();
 
     @BeforeEach
     void createCustomerAndAccount() {
@@ -81,9 +83,13 @@ class FinancialTransactionServiceIntegrationTest {
 
     @AfterEach
     void removeTestRecords() {
+        for (Long transactionId : createdTransactionIds) {
+            jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
+            jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
+        }
+        createdTransactionIds.clear();
+
         if (account != null) {
-            jdbcTemplate.update("DELETE FROM ledger_entries");
-            jdbcTemplate.update("DELETE FROM financial_transactions");
             ledgerAccountRepository.findByAccountId(account.getId())
                     .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
             accountRepository.deleteById(account.getId());
@@ -97,7 +103,8 @@ class FinancialTransactionServiceIntegrationTest {
 
         Account loaded = accountRepository.findById(account.getId()).orElseThrow();
         assertEquals(new BigDecimal("125.50"), loaded.getBalance());
-        assertBalanced(response.getId());
+        createdTransactionIds.add(response.getId());
+        assertDepositPosting(response.getId());
     }
 
     @Test
@@ -109,7 +116,8 @@ class FinancialTransactionServiceIntegrationTest {
 
         assertEquals(new BigDecimal("125.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
-        assertBalanced(response.getId());
+        createdTransactionIds.add(response.getId());
+        assertDepositPosting(response.getId());
     }
 
     @Test
@@ -118,7 +126,8 @@ class FinancialTransactionServiceIntegrationTest {
 
         assertEquals(new BigDecimal("74.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
-        assertBalanced(response.getId());
+        createdTransactionIds.add(response.getId());
+        assertWithdrawalPosting(response.getId());
     }
 
     @Test
@@ -156,6 +165,21 @@ class FinancialTransactionServiceIntegrationTest {
     }
 
     @Test
+    void depositRejectsBalanceOverflowWithoutFinancialChanges() {
+        account.setBalance(new BigDecimal("99999999999999999.98"));
+        account = accountRepository.saveAndFlush(account);
+        long transactionCountBefore = transactionRepository.count();
+
+        assertThrows(TransactionValidationException.class,
+                () -> transactionService.deposit(account.getId(), new BigDecimal("0.02")));
+
+        assertEquals(new BigDecimal("99999999999999999.98"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(0, ledgerEntryRepository.count());
+    }
+
+    @Test
     void ledgerPersistenceFailureRollsBackBalanceTransactionAndEntries() {
         long balanceBefore = 100;
         long transactionCountBefore = transactionRepository.count();
@@ -171,6 +195,60 @@ class FinancialTransactionServiceIntegrationTest {
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
         assertEquals(transactionCountBefore, transactionRepository.count());
         assertEquals(0, ledgerEntryRepository.count());
+    }
+
+    private void assertDepositPosting(Long transactionId) {
+        List<LedgerEntry> entries = ledgerEntryRepository.findAllByTransactionId(transactionId);
+        assertEquals(2, entries.size());
+
+        String clearingDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = 'CASH_CLEARING'
+                """, String.class, transactionId);
+        assertEquals("DEBIT", clearingDirection);
+
+        String customerDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, "CUSTOMER-" + account.getId());
+        assertEquals("CREDIT", customerDirection);
+
+        assertBalanced(entries);
+    }
+
+    private void assertWithdrawalPosting(Long transactionId) {
+        List<LedgerEntry> entries = ledgerEntryRepository.findAllByTransactionId(transactionId);
+        assertEquals(2, entries.size());
+
+        String customerDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, "CUSTOMER-" + account.getId());
+        assertEquals("DEBIT", customerDirection);
+
+        String clearingDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = 'CASH_CLEARING'
+                """, String.class, transactionId);
+        assertEquals("CREDIT", clearingDirection);
+
+        assertBalanced(entries);
+    }
+
+    private void assertBalanced(List<LedgerEntry> entries) {
+        BigDecimal debits = entries.stream()
+                .filter(entry -> entry.getDirection() == LedgerEntryDirection.DEBIT)
+                .map(LedgerEntry::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal credits = entries.stream()
+                .filter(entry -> entry.getDirection() == LedgerEntryDirection.CREDIT)
+                .map(LedgerEntry::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(debits, credits);
     }
 
     private void assertBalanced(Long transactionId) {

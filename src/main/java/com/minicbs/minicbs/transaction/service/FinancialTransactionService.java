@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 
 @Service
 public class FinancialTransactionService {
@@ -58,19 +59,24 @@ public class FinancialTransactionService {
             throw new TransactionConflictException("The account status does not permit a deposit.");
         }
 
+        BigDecimal resultingBalance = account.getBalance().add(normalizedAmount);
+        if (resultingBalance.compareTo(MAX_AMOUNT) > 0) {
+            throw new TransactionValidationException("Deposit would exceed NUMERIC(19,2) balance precision.");
+        }
+
         LedgerAccount customerLedger = ledgerAccountRepository.findByAccountId(accountId)
                 .orElseThrow(() -> new IllegalStateException(
                         "Customer ledger account is missing for account " + accountId));
         LedgerAccount clearingLedger = findClearingLedger();
 
-        account.setBalance(account.getBalance().add(normalizedAmount));
+        account.setBalance(resultingBalance);
         account.setUpdatedAt(currentTimestamp());
 
         FinancialTransaction transaction = new FinancialTransaction();
         transaction.setType(TransactionType.DEPOSIT);
         transaction.setAmount(normalizedAmount);
         transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setIdempotencyKey("DEPOSIT-INTERNAL-" + accountId + "-" + System.nanoTime());
+        transaction.setIdempotencyKey("DEPOSIT-INTERNAL-" + accountId + "-" + UUID.randomUUID());
         transaction.setRequestFingerprint("DEPOSIT:" + accountId + ":" + normalizedAmount);
         transaction.setCreatedAt(currentTimestamp());
         FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
@@ -109,7 +115,7 @@ public class FinancialTransactionService {
         transaction.setType(TransactionType.WITHDRAWAL);
         transaction.setAmount(normalizedAmount);
         transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setIdempotencyKey("WITHDRAWAL-INTERNAL-" + accountId + "-" + System.nanoTime());
+        transaction.setIdempotencyKey("WITHDRAWAL-INTERNAL-" + accountId + "-" + UUID.randomUUID());
         transaction.setRequestFingerprint("WITHDRAWAL:" + accountId + ":" + normalizedAmount);
         transaction.setCreatedAt(currentTimestamp());
         FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
