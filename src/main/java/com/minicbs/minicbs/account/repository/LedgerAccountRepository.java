@@ -7,4 +7,5 @@ import java.util.Optional;
 
 public interface LedgerAccountRepository extends JpaRepository<LedgerAccount, Long> {
     Optional<LedgerAccount> findByAccountId(Long accountId);
+    Optional<LedgerAccount> findByCode(String code);
 }

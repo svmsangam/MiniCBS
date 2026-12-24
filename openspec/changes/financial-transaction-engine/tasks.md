@@ -2,9 +2,9 @@
 
 ## 1. Ledger schema and account mappings
 
-- [ ] 1.1 Add a Liquibase changeset for financial transactions, ledger accounts, ledger entries, clearing-account seed data, constraints, and indexes; verify it applies and rolls back against PostgreSQL.
-- [ ] 1.2 Add ledger account mapping for newly opened accounts in the account service; verify account creation persists one matching ledger account and existing account tests still pass.
-- [ ] 1.3 Add transaction and ledger entities, repositories, and persistence tests; verify precision, constraints, relationships, and ledger account uniqueness against PostgreSQL.
+- [x] 1.1 Add a Liquibase changeset for financial transactions, ledger accounts, ledger entries, clearing-account seed data, constraints, and indexes; verify it applies and rolls back against PostgreSQL.
+- [x] 1.2 Add ledger account mapping for newly opened accounts in the account service; verify account creation persists one matching ledger account and existing account tests still pass.
+- [x] 1.3 Add transaction and ledger entities, repositories, and persistence tests; verify precision, constraints, relationships, and ledger account uniqueness against PostgreSQL.
 
 ## 2. Atomic deposit and withdrawal
 

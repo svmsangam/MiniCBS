@@ -1,0 +1,192 @@
+package com.minicbs.minicbs.transaction.service;
+
+import com.minicbs.minicbs.account.entity.Account;
+import com.minicbs.minicbs.account.entity.AccountStatus;
+import com.minicbs.minicbs.account.entity.LedgerAccount;
+import com.minicbs.minicbs.account.entity.LedgerAccountType;
+import com.minicbs.minicbs.account.exception.AccountNotFoundException;
+import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
+import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
+import com.minicbs.minicbs.transaction.entity.LedgerEntry;
+import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
+import com.minicbs.minicbs.transaction.entity.TransactionStatus;
+import com.minicbs.minicbs.transaction.entity.TransactionType;
+import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
+import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
+import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class FinancialTransactionServiceTest {
+
+    private static final Instant NOW = Instant.parse("2026-03-01T10:15:30.123456Z");
+
+    @Mock private AccountRepository accountRepository;
+    @Mock private LedgerAccountRepository ledgerAccountRepository;
+    @Mock private FinancialTransactionRepository transactionRepository;
+    @Mock private LedgerEntryRepository ledgerEntryRepository;
+
+    private FinancialTransactionService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new FinancialTransactionService(accountRepository, ledgerAccountRepository,
+                transactionRepository, ledgerEntryRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @Test
+    void depositSucceedsForActiveAndSuspendedAccountsWithBalancedLedger() {
+        for (AccountStatus status : List.of(AccountStatus.ACTIVE, AccountStatus.SUSPENDED)) {
+            Account account = account(status, new BigDecimal("100.00"));
+            LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
+            LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+            when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
+            when(ledgerAccountRepository.findByAccountId(51L)).thenReturn(Optional.of(customer));
+            when(ledgerAccountRepository.findByCode("CASH_CLEARING")).thenReturn(Optional.of(clearing));
+            when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+                FinancialTransaction saved = invocation.getArgument(0);
+                ReflectionTestUtils.setField(saved, "id", 801L);
+                return saved;
+            });
+            when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            when(ledgerEntryRepository.findAllByTransactionId(801L)).thenAnswer(invocation -> balancedEntries(25.50));
+
+            FinancialTransactionResponse response = service.deposit(51L, new BigDecimal("25.50"));
+
+            assertEquals(new BigDecimal("125.50"), account.getBalance());
+            assertEquals(801L, response.getId());
+            assertEquals(TransactionType.DEPOSIT, response.getType());
+            assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+        }
+    }
+
+    @Test
+    void withdrawalSucceedsForActiveAccountWithSufficientFunds() {
+        Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
+        when(ledgerAccountRepository.findByAccountId(51L)).thenReturn(Optional.of(customer));
+        when(ledgerAccountRepository.findByCode("CASH_CLEARING")).thenReturn(Optional.of(clearing));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 802L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(802L)).thenAnswer(invocation -> balancedEntries(25.50));
+
+        FinancialTransactionResponse response = service.withdraw(51L, new BigDecimal("25.50"));
+
+        assertEquals(new BigDecimal("74.50"), account.getBalance());
+        assertEquals(TransactionType.WITHDRAWAL, response.getType());
+        verify(accountRepository).saveAndFlush(account);
+    }
+
+    @Test
+    void withdrawalRejectsSuspendedAccountAndInsufficientFundsWithoutPosting() {
+        Account suspended = account(AccountStatus.SUSPENDED, new BigDecimal("100.00"));
+        when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(suspended));
+        assertThrows(TransactionConflictException.class, () -> service.withdraw(51L, new BigDecimal("25.00")));
+
+        Account lowFunds = account(AccountStatus.ACTIVE, new BigDecimal("10.00"));
+        when(accountRepository.findByIdForUpdate(52L)).thenReturn(Optional.of(lowFunds));
+        assertThrows(TransactionConflictException.class, () -> service.withdraw(52L, new BigDecimal("25.00")));
+
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void invalidAmountsAreRejectedWithoutFinancialChanges() {
+        for (BigDecimal amount : java.util.Arrays.asList(
+                null,
+                BigDecimal.ZERO,
+                new BigDecimal("-1.00"),
+                new BigDecimal("1.001"),
+                new BigDecimal("100000000000000000.00"))) {
+            assertThrows(TransactionValidationException.class, () -> service.deposit(51L, amount));
+            assertThrows(TransactionValidationException.class, () -> service.withdraw(51L, amount));
+        }
+        verify(accountRepository, never()).findByIdForUpdate(any());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+    }
+
+    @Test
+    void unknownAccountIsRejectedWithoutPosting() {
+        when(accountRepository.findByIdForUpdate(99L)).thenReturn(Optional.empty());
+        assertThrows(AccountNotFoundException.class, () -> service.deposit(99L, new BigDecimal("10.00")));
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+    }
+
+    @Test
+    void ledgerPostingFailureLeavesNoFinancialChanges() {
+        Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        when(accountRepository.findByIdForUpdate(51L)).thenReturn(Optional.of(account));
+        when(ledgerAccountRepository.findByAccountId(51L)).thenReturn(Optional.of(customer));
+        when(ledgerAccountRepository.findByCode("CASH_CLEARING")).thenReturn(Optional.of(clearing));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 803L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any()))
+                .thenThrow(new IllegalStateException("ledger persistence failed"));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.deposit(51L, new BigDecimal("25.00")));
+
+    }
+
+    private Account account(AccountStatus status, BigDecimal balance) {
+        Account account = new Account();
+        ReflectionTestUtils.setField(account, "id", 51L);
+        account.setStatus(status);
+        account.setBalance(balance);
+        return account;
+    }
+
+    private LedgerAccount ledgerAccount(Long accountId, LedgerAccountType type) {
+        LedgerAccount ledger = new LedgerAccount();
+        ReflectionTestUtils.setField(ledger, "id", accountId == null ? 900L : accountId);
+        ledger.setAccountType(type);
+        ledger.setCode(type == LedgerAccountType.CASH_CLEARING ? "CASH_CLEARING" : "CUSTOMER-" + accountId);
+        return ledger;
+    }
+
+    private List<LedgerEntry> balancedEntries(double amount) {
+        BigDecimal decimal = BigDecimal.valueOf(amount).setScale(2);
+        LedgerEntry debit = new LedgerEntry();
+        debit.setAmount(decimal);
+        debit.setDirection(LedgerEntryDirection.DEBIT);
+        LedgerEntry credit = new LedgerEntry();
+        credit.setAmount(decimal);
+        credit.setDirection(LedgerEntryDirection.CREDIT);
+        return List.of(debit, credit);
+    }
+}

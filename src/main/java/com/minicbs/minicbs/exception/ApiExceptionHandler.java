@@ -13,6 +13,8 @@ import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.exception.CustomerVersionConflictException;
 import com.minicbs.minicbs.account.exception.AccountConflictException;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
+import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -45,6 +47,16 @@ public class ApiExceptionHandler {
     @ExceptionHandler(AccountConflictException.class)
     public ProblemDetail handleAccountConflict(AccountConflictException exception) {
         return problem(HttpStatus.CONFLICT, "Account update conflict", exception.getMessage());
+    }
+
+    @ExceptionHandler(TransactionValidationException.class)
+    public ProblemDetail handleTransactionValidation(TransactionValidationException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Invalid transaction", exception.getMessage());
+    }
+
+    @ExceptionHandler(TransactionConflictException.class)
+    public ProblemDetail handleTransactionConflict(TransactionConflictException exception) {
+        return problem(HttpStatus.CONFLICT, "Transaction conflict", exception.getMessage());
     }
 
     @ExceptionHandler({CustomerVersionConflictException.class, OptimisticLockingFailureException.class,
