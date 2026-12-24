@@ -110,6 +110,38 @@ class FinancialTransactionPersistenceTest {
     }
 
     @Test
+    void transactionAmountPersistsMaximumNumericBoundaryWithoutPrecisionLoss() {
+        FinancialTransaction transaction = new FinancialTransaction();
+        transaction.setType(TransactionType.DEPOSIT);
+        transaction.setAmount(new BigDecimal("99999999999999999.99"));
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setIdempotencyKey("max-transaction-amount");
+        transaction.setRequestFingerprint("deposit:max");
+        transaction.setCreatedAt(Instant.now());
+
+        FinancialTransaction saved = transactionRepository.saveAndFlush(transaction);
+        entityManager.clear();
+
+        FinancialTransaction loaded = transactionRepository.findById(saved.getId()).orElseThrow();
+        assertEquals(new BigDecimal("99999999999999999.99"), loaded.getAmount());
+    }
+
+    @Test
+    void databaseRejectsTransactionAmountAboveNumericBoundary() {
+        FinancialTransaction transaction = new FinancialTransaction();
+        transaction.setType(TransactionType.DEPOSIT);
+        transaction.setAmount(new BigDecimal("100000000000000000.00"));
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setIdempotencyKey("over-max-transaction-amount");
+        transaction.setRequestFingerprint("deposit:over-max");
+        transaction.setCreatedAt(Instant.now());
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> transactionRepository.saveAndFlush(transaction));
+
+    }
+
+    @Test
     void databaseRejectsInvalidTransactionType() {
         assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update("""
                 INSERT INTO financial_transactions
@@ -175,6 +207,44 @@ class FinancialTransactionPersistenceTest {
         duplicateCode.setAccountType(LedgerAccountType.CASH_CLEARING);
         assertThrows(DataIntegrityViolationException.class,
                 () -> ledgerAccountRepository.saveAndFlush(duplicateCode));
+    }
+
+    @Test
+    void ledgerEntryAmountPersistsMaximumNumericBoundaryWithoutPrecisionLoss() {
+        Customer customer = createCustomer();
+        Account account = createAccount(customer);
+        LedgerAccount ledgerAccount = createLedgerAccount(account);
+        FinancialTransaction transaction = createTransaction("max-ledger-entry", "ledger:max", null);
+
+        LedgerEntry entry = new LedgerEntry();
+        entry.setTransaction(transaction);
+        entry.setLedgerAccount(ledgerAccount);
+        entry.setAmount(new BigDecimal("99999999999999999.99"));
+        entry.setDirection(LedgerEntryDirection.DEBIT);
+
+        LedgerEntry saved = ledgerEntryRepository.saveAndFlush(entry);
+        entityManager.clear();
+
+        LedgerEntry loaded = ledgerEntryRepository.findById(saved.getId()).orElseThrow();
+        assertEquals(new BigDecimal("99999999999999999.99"), loaded.getAmount());
+    }
+
+    @Test
+    void ledgerEntryDatabaseRejectsAmountAboveNumericBoundary() {
+        Customer customer = createCustomer();
+        Account account = createAccount(customer);
+        LedgerAccount ledgerAccount = createLedgerAccount(account);
+        FinancialTransaction transaction = createTransaction("over-max-ledger-entry", "ledger:over-max", null);
+
+        LedgerEntry entry = new LedgerEntry();
+        entry.setTransaction(transaction);
+        entry.setLedgerAccount(ledgerAccount);
+        entry.setAmount(new BigDecimal("100000000000000000.00"));
+        entry.setDirection(LedgerEntryDirection.DEBIT);
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> ledgerEntryRepository.saveAndFlush(entry));
+
     }
 
     @Test
