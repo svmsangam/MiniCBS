@@ -8,9 +8,9 @@
 
 ## 2. Atomic deposit and withdrawal
 
-- [ ] 2.1 Implement monetary amount validation and transaction service operations for deposit and withdrawal; verify deposits succeed on ACTIVE and SUSPENDED accounts, withdrawals require ACTIVE status, and amount, funds, and clearing/customer debit-credit rules with service tests.
-- [ ] 2.2 Add REST request/response DTOs, deposit and withdrawal endpoints, and domain error mappings; verify HTTP status, Location, validation responses, and persisted results with PostgreSQL-backed controller tests.
-- [ ] 2.3 Verify atomic rollback for failures during transaction, ledger, and account persistence; assert no partial balance, transaction, or ledger changes remain.
+- [x] 2.1 Implement monetary amount validation and transaction service operations for deposit and withdrawal; verify deposits succeed on ACTIVE and SUSPENDED accounts, withdrawals require ACTIVE status, and amount, funds, and clearing/customer debit-credit rules with service tests.
+- [x] 2.2 Add REST request/response DTOs, deposit and withdrawal endpoints, and domain error mappings; verify HTTP status, Location, validation responses, and persisted results with PostgreSQL-backed controller tests.
+- [x] 2.3 Verify atomic rollback for failures during transaction, ledger, and account persistence; assert no partial balance, transaction, or ledger changes remain.
 
 ## 3. Internal transfers and concurrency
 

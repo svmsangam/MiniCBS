@@ -3,17 +3,17 @@
 ## Project Status
 
 - Project: Mini Core Banking System
-- Current Phase: Phase 2 — Customer and Account Management
-- Overall Status: Customer profile slice implemented and tested; OpenSpec verification and review are pending.
-- Last Updated: 2026-12-21
+- Current Phase: Phase 3 — Financial Transaction Engine
+- Overall Status: In progress; ledger foundation, deposit/withdrawal service operations, REST APIs, and atomic rollback verification are implemented and reviewed.
+- Last Updated: 2026-12-26
 
 ## Phase Overview
 
 | Phase | Description | Status |
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
-| Phase 2 | Customer and Account Management | In Progress — customer profile slice implemented; account work not started |
-| Phase 3 | Financial Transaction Engine | Not Started |
+| Phase 2 | Customer and Account Management | Complete |
+| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal service and REST slices complete; transfers, idempotency, history and reversal remain |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,52 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: Not Started.
+Status: In progress. Ledger foundation, deposit/withdrawal service operations, REST APIs, and atomic rollback verification are implemented and reviewed.
+
+### Ledger schema and account mappings
+- Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
+- Seeded the internal `CASH_CLEARING` ledger account and added ledger-account mappings for existing customer accounts.
+- Added PostgreSQL foreign keys, indexes, unique constraints, positive-amount/direction/type/status checks, and rollback support.
+- Transaction and ledger entities, repositories, and PostgreSQL persistence tests verify monetary precision, relationships, constraints and ledger-account uniqueness.
+- New customer accounts receive a matching `CUSTOMER-<accountId>` ledger mapping in the same account-opening transaction.
+
+### Deposit and withdrawal
+- Implemented service-level `BigDecimal` validation: amounts must be present and positive, have at most two fractional digits, and remain within `NUMERIC(19,2)` precision; accepted amounts are normalized to scale two without silent rounding.
+- Deposits are permitted for ACTIVE and SUSPENDED accounts. Withdrawals require an ACTIVE account and sufficient funds.
+- Deposit posting: `CASH_CLEARING` DEBIT and customer ledger CREDIT.
+- Withdrawal posting: customer ledger DEBIT and `CASH_CLEARING` CREDIT.
+- Account balance updates, transaction records and ledger entries commit within the same Spring `@Transactional` boundary.
+- Deposit balance overflow is a business conflict, while invalid amounts remain validation errors.
+- REST endpoints expose `POST /api/transactions/deposits` and `POST /api/transactions/withdrawals`.
+- Successful operations return HTTP 201 with `Location: /api/transactions/{id}`.
+- Domain error mappings: HTTP 400 for invalid request amounts, HTTP 404 for unknown accounts, and HTTP 409 for account status, insufficient-funds and resulting-balance conflict conditions.
+
+### Atomic rollback verification
+- Added PostgreSQL-trigger-based failure injection for financial transaction inserts, ledger-entry inserts and account balance updates.
+- Verified deposit and withdrawal transaction insert failures leave account balances, transactions and ledger entries unchanged.
+- Verified deposit and withdrawal ledger-entry partial-write failures roll back the transaction and all ledger entries.
+- Verified account update failures after transaction and ledger writes roll back the transaction, ledger entries and account balance update.
+- Trigger/function cleanup and `CASH_CLEARING` ledger integrity are verified after each rollback test.
+
+### Verification evidence
+- Task 2.1: 17 tests passed across the financial transaction service unit suite, PostgreSQL service integration suite and API exception-handler tests.
+- Task 2.2: combined 57 tests passed across transaction service, persistence, REST, account service and account REST suites.
+- Task 2.3 latest revision `e39bdaf54f7f879df5d14dcea9969af5dfab63be`:
+  - Rollback suite: 6 passed, 0 failures, 0 errors, 0 skipped.
+  - Combined relevant transaction suite: 43 passed, 0 failures, 0 errors, 0 skipped.
+  - PostgreSQL cleanup confirmed no rollback-test accounts or triggers remain and `CASH_CLEARING` remains intact.
+  - `git diff --check` passed.
+- No full Maven `verify` result is claimed for this Phase 3 implementation stage.
+
+### Remaining Phase 3 work
+- [ ] 3.1 Internal transfer service and stable account lock ordering.
+- [ ] 3.2 Transfer REST endpoint.
+- [ ] 3.3 Concurrent withdrawal and opposite-direction transfer tests.
+- [ ] 4.1 Client idempotency key handling, canonical fingerprinting and duplicate-key race resolution.
+- [ ] 4.2 Transaction detail and bounded account history endpoints.
+- [ ] 5.1 Compensating transaction reversal and single-reversal enforcement.
+- [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL.
+- [ ] 5.3 Final Phase 3 documentation update and verification.
 
 ## Phase 4 — Banking Operations
 
@@ -143,7 +188,8 @@ Status: Not Started.
 
 ## Development Notes
 
-- Customer profile registration, retrieval, and update are implemented on the Phase 2 branch; account, transaction, and ledger modules remain unimplemented.
-- Liquibase created the customer table through the Phase 2 changeset; Hibernate validates the migrated schema at startup.
+- Phase 1 foundation and Phase 2 customer/account management are complete.
+- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, REST APIs and atomic rollback verification.
+- Internal transfers, idempotency, transaction history and reversals remain outstanding Phase 3 work.
 - Foundation startup and health endpoint have been verified.
-- All phases require explicit developer approval before proceeding.
+- All later implementation tasks require explicit developer approval before proceeding.
