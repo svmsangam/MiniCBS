@@ -176,8 +176,10 @@ class FinancialTransactionRollbackIntegrationTest {
                 + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE customer_mapping_id BIGINT; clearing_mapping_id BIGINT; BEGIN "
                 + "SELECT id INTO customer_mapping_id FROM ledger_accounts WHERE account_id = " + account.getId() + " LIMIT 1; "
                 + "SELECT id INTO clearing_mapping_id FROM ledger_accounts WHERE code = 'CASH_CLEARING' LIMIT 1; "
-                + "IF NEW.ledger_account_id = customer_mapping_id OR NEW.ledger_account_id = clearing_mapping_id THEN "
-                + "RAISE EXCEPTION 'forced ledger entry insert failure' USING ERRCODE='23514'; END IF; "
+                + "IF NEW.ledger_account_id = customer_mapping_id AND NEW.direction = 'CREDIT' THEN "
+                + "RAISE EXCEPTION 'forced customer credit insert failure' USING ERRCODE='23514'; END IF; "
+                + "IF NEW.ledger_account_id = clearing_mapping_id AND NEW.direction = 'DEBIT' THEN "
+                + "RETURN NEW; END IF; "
                 + "RETURN NEW; END $$");
         jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
                 + "BEFORE INSERT ON ledger_entries "
@@ -186,9 +188,11 @@ class FinancialTransactionRollbackIntegrationTest {
 
     private void installWithdrawalLedgerEntryTrigger() {
         jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
-                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE clearing_mapping_id BIGINT; BEGIN "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE clearing_mapping_id BIGINT; transaction_fingerprint TEXT; BEGIN "
                 + "SELECT id INTO clearing_mapping_id FROM ledger_accounts WHERE code = 'CASH_CLEARING' LIMIT 1; "
-                + "IF NEW.ledger_account_id = clearing_mapping_id AND NEW.direction = 'CREDIT' THEN "
+                + "SELECT request_fingerprint INTO transaction_fingerprint FROM financial_transactions WHERE id = NEW.transaction_id; "
+                + "IF NEW.ledger_account_id = clearing_mapping_id AND NEW.direction = 'CREDIT' "
+                + "AND transaction_fingerprint LIKE 'WITHDRAWAL:" + account.getId() + ":%' THEN "
                 + "RAISE EXCEPTION 'forced clearing credit insert failure' USING ERRCODE='23514'; END IF; "
                 + "RETURN NEW; END $$");
         jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
