@@ -14,7 +14,7 @@
 
 ## 3. Internal transfers and concurrency
 
-- [ ] 3.1 Implement transfer with stable account lock ordering and debit/credit ledger posting; verify same-account, unknown, suspended, and insufficient-funds cases with service tests.
+- [x] 3.1 Implement transfer with stable account lock ordering and debit/credit ledger posting; verify same-account, unknown, suspended, and insufficient-funds cases with service tests.
 - [ ] 3.2 Add transfer REST endpoint and verify successful and rejected transfers using PostgreSQL-backed controller tests.
 - [ ] 3.3 Add concurrent withdrawal and opposite-direction transfer tests; verify balances remain nonnegative, successful ledger entries balance, and failed requests leave no partial effects.
 
