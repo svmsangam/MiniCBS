@@ -10,7 +10,7 @@ Defines durable, append-only records of successful customer, account, and financ
 The system SHALL persist one audit event for each successful supported business mutation, using event types that correspond to existing service operations.
 
 #### Scenario: Audit customer mutations
-- **WHEN** customer registration or profile update commits successfully
+- **WHEN** customer registration or an existing customer update commits successfully
 - **THEN** the system persists respectively `CUSTOMER_REGISTERED` or `CUSTOMER_UPDATED` for the affected customer
 
 #### Scenario: Include customer status changes in the customer update event
