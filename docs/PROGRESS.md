@@ -4,7 +4,7 @@
 
 - Project: Mini Core Banking System
 - Current Phase: Phase 3 — Financial Transaction Engine
-- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified. The complete financial transaction suite passes 121/121 tests; full Maven `verify` is blocked by unrelated Phase 2 customer/account tests that assume an empty shared database.
+- Overall Status: Phase 3 complete; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified. Full Maven `verify` passed 181/181 tests against isolated PostgreSQL database `minicbs_test` with successful WAR packaging and Spring Boot repackage; the existing `minicbs` database and seeded data were preserved. Developer review and OpenSpec archive remain pending approval; Phase 4 has not started.
 - Last Updated: 2026-12-29
 
 ## Phase Overview
@@ -13,7 +13,7 @@
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
 | Phase 2 | Customer and Account Management | Complete |
-| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, idempotency, transaction detail/history, and compensating reversal complete; transaction suite passes, full Maven verify blocked by unrelated seeded-data Phase 2 tests |
+| Phase 3 | Financial Transaction Engine | Complete — implementation, documentation, and verification tasks complete against PostgreSQL; OpenSpec archive pending developer approval |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,7 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal are implemented and verified. The complete financial transaction suite passes against PostgreSQL; full Maven `verify` is blocked only by unrelated Phase 2 customer/account tests against shared seeded data.
+Status: Complete. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal are implemented and verified. Full Maven `verify` passed 181/181 tests against isolated PostgreSQL database `minicbs_test`, including Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing; the existing `minicbs` database and seeded data were preserved. Independent developer review and OpenSpec archive remain pending approval.
 
 ### Ledger schema and account mappings
 - Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
@@ -250,22 +250,33 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
   - `FinancialTransactionServiceIntegrationTest`: 21 passed, including ledger balancing and rollback/insufficient-fund invariants.
   - `FinancialTransactionServiceTest`: 38 passed, including validation, idempotency resolution, and reversal logic.
   - Combined: 121 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
-- Task 5.2 full Maven verification command: `.\mvnw.cmd verify` against the configured PostgreSQL 17 database:
-  - Liquibase reported `public.databasechangelog` up to date with 3 previously run changesets and 0 new changesets; Hibernate initialized with `ddl-auto: validate`, confirming schema validation against PostgreSQL.
-  - All 117 financial transaction tests passed within the full run, along with `ApiExceptionHandlerTest` (4) and `MiniCbsApplicationTests` (1).
-  - Overall Surefire result: 181 tests run, 2 failures, 12 errors, 0 skipped; `BUILD FAILURE` occurred in the test phase before WAR packaging/verification could complete.
-  - Failure investigation: all 14 failures/errors are unrelated Phase 2 customer/account tests that assume a shared database is empty. `AccountPageControllerTest` has 2 assertion failures (`accountRepository.count()` expected 0 but found 5); `CustomerConcurrentUpdateTest` (1 error), `CustomerRestControllerTest` (6 errors), and `CustomerPageControllerTest` (5 errors) fail because their `customerRepository.deleteAll()` setup/cleanup violates `fk_accounts_customer` from the pre-existing seeded accounts.
-  - Seeded PostgreSQL data was verified unchanged after the run: 5 seeded `Alex Morgan0`–`Alex Morgan4` customers, 5 seeded accounts (IDs 440–444, balance 750.00 each), 10 seeded transactions, and 20 ledger entries remain; no test records or `tr_fail_%` triggers remain, and `CASH_CLEARING` is intact.
-  - Root cause is Phase 2 test isolation against shared seeded data, not the financial transaction implementation. No unrelated seeded data or Phase 2 tests were modified.
-- `git diff --check` passed with only Git line-ending notices for edited files.
+- Task 5.2 full Maven verification — verified final run executed from IntelliJ against the isolated PostgreSQL database `minicbs_test`:
+  - Overall Surefire result: 181 tests run, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+  - Maven WAR packaging and Spring Boot repackage completed successfully, producing `target/minicbs-0.0.1-SNAPSHOT.war`.
+  - Spring context startup exercised Liquibase migration/validation and Hibernate schema validation (`ddl-auto: validate`) against PostgreSQL, including transaction and ledger schema and constraints.
+  - The run included all seven focused transaction/exception suites (121 tests: service, PostgreSQL integration, persistence, REST, rollback, concurrency, and API exception handling) together with the Phase 1/2 customer, account, JSP, and application-context tests.
+  - Workspace verification artifacts corroborate the final run: 20 Surefire XML reports under `target/surefire-reports` total 181 tests with 0 failures, 0 errors, and 0 skipped, and `target/minicbs-0.0.1-SNAPSHOT.war` is present.
+  - Read-only PostgreSQL verification during Task 5.3 confirmed both `minicbs` and `minicbs_test` exist and existing `minicbs` seeded data was preserved: 5 `Alex Morgan0`–`Alex Morgan4` customers, 5 accounts (IDs 440–444, balance 750.00 each), 6 ledger accounts including `CASH_CLEARING`, 10 financial transactions, and 20 ledger entries; no test records or `tr_fail_%` triggers remain.
+  - Historical context: an earlier Task 5.2 attempt against the shared seeded `minicbs` database reached schema validation and passed all transaction tests but failed 14 unrelated Phase 2 tests that assume an empty shared database. The isolated `minicbs_test` run resolved that test-environment blocker without modifying application code, unrelated tests, or seeded data.
+- Task 5.3 documentation and OpenSpec verification:
+  - Updated `docs/PROGRESS.md`, `openspec/changes/financial-transaction-engine/tasks.md`, `design.md`, and `specs/financial-transactions/spec.md` to record the verified Task 5.2 result, complete Tasks 5.2/5.3, and align OpenSpec documentation with reserved `REVERSAL:` key validation and reversal behavior.
+  - `openspec validate --all --strict`: passed (4 items: 3 specs and the financial-transaction-engine change, 0 failed).
+  - `openspec doctor`: OpenSpec root reported `ok`; no relationship references declared.
+  - `git diff --check`: passed with only Git line-ending notices for edited files.
+
+### Scope notes and unresolved issues
+- No unresolved implementation or verification issues remain within Phase 3.
+- Full Maven verification requires the isolated empty `minicbs_test` database because Phase 2 customer/account tests assume an empty shared database; running them against the seeded `minicbs` database remains an environment/test-isolation constraint outside Phase 3 scope.
+- `DATABASE_LEARNING_PROGRESS.md` was requested for review during Task 5.3 but is not present in the repository or its Git history.
+- OpenSpec change archival and independent developer review have not been performed and require explicit approval.
 
 ### Remaining Phase 3 work
 - [x] 5.1 Compensating transaction reversal and single-reversal enforcement.
-- [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL (blocked: full `verify` fails on unrelated Phase 2 seeded-data test assumptions; complete transaction suite passed 121/121).
-- [ ] 5.3 Final Phase 3 documentation update and verification.
+- [x] 5.2 Full financial transaction suite and Maven verification against PostgreSQL.
+- [x] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Resolve the Phase 2 customer/account test isolation issue for shared seeded PostgreSQL data (or obtain approval to run full verification against an isolated clean database), then rerun Task 5.2 and complete Task 5.3.
+- Obtain developer approval for independent Phase 3 review and OpenSpec archive; after approval, propose and start Phase 4 — Banking Operations (audit logging, failed transaction investigation, reconciliation, operational dashboard, status tracking, and Linux operational scripts) only with explicit developer approval.
 
 ## Phase 4 — Banking Operations
 
@@ -292,8 +303,8 @@ Status: Not Started.
 ## Development Notes
 
 - Phase 1 foundation and Phase 2 customer/account management are complete.
-- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
-- Task 5.2 complete financial transaction suite passed 121/121 tests; full Maven `verify` reached PostgreSQL schema validation and passed all transaction tests but failed on unrelated Phase 2 customer/account tests that assume an empty database with seeded data present.
-- The next step is to resolve the unrelated Phase 2 test isolation blocker (or obtain approval to verify against an isolated clean database), then rerun Task 5.2 and complete Task 5.3.
+- Phase 3 financial transaction engine is complete: ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
+- Final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
+- The next step is developer review and approval for OpenSpec archive, then explicit approval before proposing or starting Phase 4 — Banking Operations.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.

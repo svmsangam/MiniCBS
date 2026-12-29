@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how MiniCBS accepts and records account deposits, withdrawals, and internal transfers while preserving balanced ledger history and safe retry behavior.
+Defines how MiniCBS accepts and records account deposits, withdrawals, internal transfers, and compensating reversals while preserving balanced ledger history, safe retry behavior, and atomic account updates.
 
 ## ADDED Requirements
 
@@ -74,7 +74,7 @@ The system SHALL commit a completed transaction, its ledger entries, and all aff
 - **THEN** its ledger entries have equal total debits and credits in the system currency
 
 ### Requirement: Transaction requests are idempotent
-The system SHALL accept a client-provided idempotency key for each deposit, withdrawal, and transfer operation and associate the key with the normalized operation request and its result. Idempotency keys SHALL be globally unique across these operation types, rather than unique only within an operation type.
+The system SHALL accept a client-provided idempotency key for each deposit, withdrawal, and transfer operation and associate the key with the normalized operation request and its result. Idempotency keys SHALL be globally unique across these operation types, rather than unique only within an operation type. Client-supplied idempotency keys SHALL NOT use the reserved internal `REVERSAL:` prefix.
 
 #### Scenario: Retry an identical request
 - **WHEN** a client repeats an operation with the same idempotency key and equivalent operation details
@@ -90,6 +90,10 @@ The system SHALL accept a client-provided idempotency key for each deposit, with
 
 #### Scenario: Reject a missing or malformed idempotency key
 - **WHEN** a client submits an operation without a valid idempotency key
+- **THEN** the system returns a validation error and makes no financial changes
+
+#### Scenario: Reject a reserved internal idempotency key prefix
+- **WHEN** a client submits a deposit, withdrawal, or transfer using an idempotency key beginning with `REVERSAL:`
 - **THEN** the system returns a validation error and makes no financial changes
 
 ### Requirement: Transactions can be retrieved

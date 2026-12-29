@@ -26,5 +26,10 @@
 ## 5. Reversal and integrated verification
 
 - [x] 5.1 Implement compensating reversals with single-reversal enforcement and account balance validation; verify reversals succeed on ACTIVE and SUSPENDED accounts when balances permit, preserve original history, and reject repeated reversal or insufficient balance.
-- [ ] 5.2 Run the financial transaction suite and full Maven verification against PostgreSQL; verify Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing scenarios.
-- [ ] 5.3 Update `docs/PROGRESS.md` with implementation details, executed verification results, unresolved issues, and the next recommended task; verify it accurately reflects completed work.
+- [x] 5.2 Run the financial transaction suite and full Maven verification against PostgreSQL; verify Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing scenarios.
+- [x] 5.3 Update `docs/PROGRESS.md` with implementation details, executed verification results, unresolved issues, and the next recommended task; verify it accurately reflects completed work.
+
+## Verification evidence
+
+- Task 5.2: Full Maven `verify` executed from IntelliJ against isolated PostgreSQL database `minicbs_test` — 181 tests run, 0 failures, 0 errors, 0 skipped; `BUILD SUCCESS`; WAR packaging and Spring Boot repackage completed; existing `minicbs` database and seeded data preserved. Detailed evidence is recorded in `docs/PROGRESS.md`.
+- Task 5.3: `openspec validate --all --strict` passed (4 items, 0 failed); `openspec doctor` reported the OpenSpec root as `ok`; `git diff --check` passed with only line-ending notices.
