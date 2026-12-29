@@ -13,6 +13,10 @@ The system SHALL persist one audit event for each successful supported business 
 - **WHEN** customer registration or profile update commits successfully
 - **THEN** the system persists respectively `CUSTOMER_REGISTERED` or `CUSTOMER_UPDATED` for the affected customer
 
+#### Scenario: Include customer status changes in the customer update event
+- **WHEN** the existing customer update operation commits a profile change, a status change, or both
+- **THEN** the system persists `CUSTOMER_UPDATED` for the affected customer and does not create a separate customer-status event
+
 #### Scenario: Audit account mutations
 - **WHEN** account creation or account status update commits successfully
 - **THEN** the system persists respectively `ACCOUNT_CREATED` or `ACCOUNT_STATUS_UPDATED` for the affected account
