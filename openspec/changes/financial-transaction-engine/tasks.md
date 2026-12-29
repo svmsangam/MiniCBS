@@ -16,11 +16,11 @@
 
 - [x] 3.1 Implement transfer with stable account lock ordering and debit/credit ledger posting; verify same-account, unknown, suspended, and insufficient-funds cases with service tests.
 - [x] 3.2 Add transfer REST endpoint and verify successful and rejected transfers using PostgreSQL-backed controller tests.
-- [ ] 3.3 Add concurrent withdrawal and opposite-direction transfer tests; verify balances remain nonnegative, successful ledger entries balance, and failed requests leave no partial effects.
+- [x] 3.3 Add concurrent withdrawal and opposite-direction transfer tests; verify balances remain nonnegative, successful ledger entries balance, and failed requests leave no partial effects.
 
 ## 4. Idempotency and transaction history
 
-- [ ] 4.1 Implement idempotency key storage, canonical request fingerprinting, and duplicate-key race resolution; verify identical retry returns the original result and mismatched reuse conflicts, including reuse across operation types, under sequential and concurrent tests; verify the database enforces global idempotency-key uniqueness.
+- [x] 4.1 Implement idempotency key storage, canonical request fingerprinting, and duplicate-key race resolution; verify identical retry returns the original result and mismatched reuse conflicts, including reuse across operation types, under sequential and concurrent tests; verify the database enforces global idempotency-key uniqueness.
 - [ ] 4.2 Add transaction detail and bounded account history queries/endpoints; verify returned fields, deterministic `created_at DESC, id DESC` ordering, default page size of 20, maximum page size of 100, rejection above the maximum, and unknown-resource responses.
 
 ## 5. Reversal and integrated verification

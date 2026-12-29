@@ -4,7 +4,7 @@
 
 - Project: Mini Core Banking System
 - Current Phase: Phase 3 — Financial Transaction Engine
-- Overall Status: In progress; ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, and atomic rollback verification are implemented and reviewed.
+- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, and client idempotency are implemented and verified.
 - Last Updated: 2026-12-29
 
 ## Phase Overview
@@ -13,7 +13,7 @@
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
 | Phase 2 | Customer and Account Management | Complete |
-| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal service and REST slices, and internal transfer service and REST API complete; concurrency, idempotency, history and reversal remain |
+| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, and idempotency complete; transaction history and reversal remain |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,7 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, and atomic rollback verification are implemented and reviewed.
+Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, and client idempotency are implemented and verified.
 
 ### Ledger schema and account mappings
 - Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
@@ -131,7 +131,7 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
 - Deposits are permitted for ACTIVE and SUSPENDED accounts. Withdrawals require an ACTIVE account and sufficient funds.
 - Deposit posting: `CASH_CLEARING` DEBIT and customer ledger CREDIT.
 - Withdrawal posting: customer ledger DEBIT and `CASH_CLEARING` CREDIT.
-- Account balance updates, transaction records and ledger entries commit within the same Spring `@Transactional` boundary.
+- Account balance updates, transaction records and ledger entries commit within the same Spring transaction boundary orchestrated by `TransactionTemplate`.
 - Deposit balance overflow is a business conflict, while invalid amounts remain validation errors.
 - REST endpoints expose `POST /api/transactions/deposits` and `POST /api/transactions/withdrawals`.
 - Successful operations return HTTP 201 with `Location: /api/transactions/{id}`.
@@ -139,9 +139,9 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
 
 ### Internal transfers
 - Added `AccountRepository.findAllByIdForUpdate` with a pessimistic write lock and `ORDER BY account.id ASC` to lock both requested accounts in a stable order regardless of transfer direction.
-- Added `FinancialTransactionService.transfer(sourceAccountId, destinationAccountId, amount)` inside one `@Transactional` boundary.
+- Added `FinancialTransactionService.transfer(idempotencyKey, sourceAccountId, destinationAccountId, amount)` using the shared idempotent transaction orchestration and pessimistic account locks.
 - Transfer validation rejects identical source and destination IDs, missing accounts, non-ACTIVE source or destination accounts, insufficient source funds, destination `NUMERIC(19,2)` balance overflow, and invalid amounts using the shared monetary validation.
-- Successful transfers update both account balances, create one `COMPLETED` `TRANSFER` transaction with a temporary `TRANSFER-INTERNAL-<sourceId>-<UUID>` idempotency key and `TRANSFER:<sourceId>:<destinationId>:<normalizedAmount>` request fingerprint, and post exactly two customer ledger entries: source `DEBIT` and destination `CREDIT`.
+- Successful transfers update both account balances, create one `COMPLETED` `TRANSFER` transaction with the client-provided idempotency key and `TRANSFER:<sourceId>:<destinationId>:<normalizedAmount>` request fingerprint, and post exactly two customer ledger entries: source `DEBIT` and destination `CREDIT`.
 - Transfers never use the `CASH_CLEARING` ledger account and run the existing ledger balancing verification before returning `FinancialTransactionResponse`.
 - REST endpoint `POST /api/transactions/transfers` accepts `TransferRequest` with required positive `sourceAccountId`, `destinationAccountId`, and `amount` fields and rejects unknown JSON properties using the existing DTO convention.
 - Successful transfers return HTTP 201, the existing `FinancialTransactionResponse`, and `Location: /api/transactions/{id}`; rejected transfers map validation failures to HTTP 400, unknown accounts to HTTP 404, and account status, insufficient-funds, and overflow conflicts to HTTP 409 without partial writes.
@@ -153,6 +153,14 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
 - Verified transfer destination credit failure after the source debit insert rolls back both account balances, the transaction and all ledger entries.
 - Verified account update failures after transaction and ledger writes roll back the transaction, ledger entries and account balance update.
 - Trigger/function cleanup and `CASH_CLEARING` ledger integrity are verified after each rollback test.
+
+### Client idempotency and duplicate-key race resolution
+- Deposit, withdrawal and transfer endpoints require a nonblank `Idempotency-Key` header of at most 255 characters; missing, blank or oversized keys are rejected with HTTP 400 and no financial changes.
+- Canonical request fingerprints contain operation type, affected account IDs, and amount normalized to two decimal places: `DEPOSIT:<accountId>:<amount>`, `WITHDRAWAL:<accountId>:<amount>`, and `TRANSFER:<sourceId>:<destinationId>:<amount>`.
+- Keys are stored unchanged on `financial_transactions` and are globally unique across operation types through the existing `uq_financial_transactions_idempotency_key` database constraint.
+- Repeating an operation with the same key and fingerprint returns the original persisted transaction result with HTTP 201 and `Location: /api/transactions/{id}` without changing balances or ledger entries. Reusing a key with a different operation type, account or amount returns HTTP 409.
+- Duplicate-key insert races are resolved after the failed transaction rolls back by reading the winning transaction in a fresh `PROPAGATION_REQUIRES_NEW` read-only transaction; unrelated data integrity failures are rethrown unchanged.
+- Business validation failures raised before persistence, such as insufficient funds or suspended accounts, do not create an idempotency record because the schema stores only completed transactions.
 
 ### Verification evidence
 - Task 2.1: 17 tests passed across the financial transaction service unit suite, PostgreSQL service integration suite and API exception-handler tests.
@@ -180,19 +188,26 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
   - Combined: 61 tests passed, 0 failures, 0 errors, 0 skipped.
   - PostgreSQL cleanup confirmed no REST/rollback test accounts or `tr_fail_%` triggers remain and `CASH_CLEARING` remains intact.
   - `git diff --check` passed.
+- Task 3.3 and Task 4.1 latest focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest' test` against PostgreSQL 17:
+  - `FinancialTransactionConcurrencyTest`: 4 passed, covering concurrent withdrawals serializing without overdrawing, concurrent opposite-direction transfers preserving balances and balanced ledger entries, concurrent identical same-key requests returning one result and applying effects once, and concurrent same-key mismatched requests allowing one winner while rolling back the loser.
+  - `TransactionRestControllerTest`: 17 passed, including missing/blank/oversized key HTTP 400 responses, replay of identical deposit/withdrawal/transfer requests, and HTTP 409 conflicts for key reuse across operation types or payloads.
+  - `FinancialTransactionPersistenceTest`: 16 passed, including database rejection of duplicate idempotency keys across operation types.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed, preserving rollback assertions with explicit client keys.
+  - `FinancialTransactionServiceIntegrationTest`: 13 passed, including identical retries for deposit/withdrawal/transfer and mismatched/cross-operation conflicts without duplicate financial effects.
+  - `FinancialTransactionServiceTest`: 22 passed, including key validation, canonical fingerprint storage, replay/conflict behavior, duplicate-key race resolution in a fresh read transaction, and rethrow of unrelated integrity failures.
+  - Combined: 79 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+  - `git diff --check` passed with only Git line-ending notices for edited files.
 - A full `.\mvnw.cmd -q test` run was also attempted, but unrelated customer and account-page tests failed because the shared PostgreSQL database contained pre-existing seeded `Alex Morgan` accounts/customers. All transaction test classes passed; the seeded data was left untouched.
 - No full Maven `verify` result is claimed for this Phase 3 implementation stage.
 
 ### Remaining Phase 3 work
-- [ ] 3.3 Concurrent withdrawal and opposite-direction transfer tests (next task).
-- [ ] 4.1 Client idempotency key handling, canonical fingerprinting and duplicate-key race resolution.
-- [ ] 4.2 Transaction detail and bounded account history endpoints.
+- [ ] 4.2 Transaction detail and bounded account history endpoints (next task).
 - [ ] 5.1 Compensating transaction reversal and single-reversal enforcement.
 - [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL.
 - [ ] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Task 3.3 — Add concurrent withdrawal and opposite-direction transfer tests; verify balances remain nonnegative, successful ledger entries balance, and failed requests leave no partial effects.
+- Task 4.2 — Add transaction detail and bounded account history queries/endpoints; verify returned fields, deterministic `created_at DESC, id DESC` ordering, default page size of 20, maximum page size of 100, rejection above the maximum, and unknown-resource responses.
 
 ## Phase 4 — Banking Operations
 
@@ -219,8 +234,8 @@ Status: Not Started.
 ## Development Notes
 
 - Phase 1 foundation and Phase 2 customer/account management are complete.
-- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs and atomic rollback verification.
-- The next task is Task 3.3: add concurrent withdrawal and opposite-direction transfer tests.
-- Concurrent transfer tests, idempotency, transaction history and reversals remain outstanding Phase 3 work.
+- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction tests, and client idempotency.
+- The next task is Task 4.2: add transaction detail and bounded account history queries/endpoints.
+- Transaction history and reversals remain outstanding Phase 3 work.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.
