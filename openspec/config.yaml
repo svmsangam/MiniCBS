@@ -6,8 +6,10 @@ context: |
   Liquibase, Spring Data JPA, Spring MVC, and JSP/JSTL. REST APIs and JSP interfaces
   must share the same service layer. Use BigDecimal for financial calculations.
   Treat ACID transaction consistency, concurrency, idempotency, ledger integrity,
-  and auditability as core design concerns. Never claim that MiniCBS implements
-  Finacle or is production-ready.
+  and auditability as core design concerns. Treat Phase 4 logging and audit
+  infrastructure as one foundational change while keeping application diagnostic
+  logging and persistent audit records as separate responsibilities. Never claim
+  that MiniCBS implements Finacle or is production-ready.
 
 rules:
   proposal:

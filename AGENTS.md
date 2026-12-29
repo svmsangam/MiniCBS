@@ -97,10 +97,13 @@ Implement the following modules:
 - Duplicate transaction prevention.
 
 ### Operations
+- Application diagnostic logging.
+- Persistent audit logging.
+- Transaction status tracking.
 - Failed transaction investigation.
-- Audit logs.
 - Transaction reconciliation.
 - Basic operational dashboard.
+- Operational troubleshooting documentation.
 
 ### User Interface
 - JSP-based banking operations dashboard.
@@ -179,12 +182,35 @@ This is the most important phase.
 
 ### Phase 4 — Banking Operations
 
-- Implement audit logging.
+#### A. Logging and Audit Infrastructure (combined foundational feature)
+
+Treat application diagnostic logging and persistent audit logging as one foundational OpenSpec change while keeping their responsibilities clearly separated.
+
+Application-level logging:
+- Use the existing Spring Boot logging infrastructure (SLF4J/Logback).
+- Establish consistent logging conventions and appropriate log levels.
+- Add meaningful diagnostic logging across important application operations.
+- Include transaction and correlation context where appropriate.
+- Log exceptions with useful diagnostic information.
+- Avoid logging sensitive information, credentials or unnecessary personal/financial data.
+- Support operational troubleshooting through application logs.
+
+Persistent audit logging:
+- Record important business and operational events.
+- Persist audit records in PostgreSQL.
+- Capture relevant event type, entity/reference, timestamp and available actor/context information.
+- Preserve the distinction between diagnostic logs and persistent audit records.
+- Consider transactional consistency and audit-record reliability.
+
+Do not prescribe a new logging framework or unnecessary dependencies.
+
+#### B. Remaining Phase 4 features
+
+- Implement transaction status tracking.
 - Implement failed transaction investigation.
 - Implement reconciliation.
 - Implement operational dashboard.
-- Implement transaction status tracking.
-- Add Linux shell scripts.
+- Add Linux startup, shutdown, health-check and log-inspection scripts.
 - Document troubleshooting procedures.
 
 ### Phase 5 — Testing and Final Review
