@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -96,6 +97,7 @@ class FinancialTransactionConcurrencyTest {
         long transactionCountBefore = transactionRepository.count();
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
         Long accountId = account.getId();
+        AtomicInteger lockHolderPid = new AtomicInteger();
         CountDownLatch lockHeld = new CountDownLatch(1);
         CountDownLatch releaseLock = new CountDownLatch(1);
         CountDownLatch attemptsStarted = new CountDownLatch(3);
@@ -103,12 +105,16 @@ class FinancialTransactionConcurrencyTest {
 
         try {
             Future<?> lockHolder = executor.submit(() -> inTransaction(() -> {
+                Integer backendPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                lockHolderPid.set(backendPid == null ? 0 : backendPid);
                 accountRepository.findByIdForUpdate(accountId).orElseThrow();
                 lockHeld.countDown();
                 await(releaseLock);
                 return null;
             }));
             assertTrue(lockHeld.await(5, TimeUnit.SECONDS), "Lock holder should acquire the account lock");
+            int blockerPid = lockHolderPid.get();
+            assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
 
             List<Future<OperationOutcome>> futures = IntStream.range(0, 3)
                     .mapToObj(ignored -> executor.submit(() -> {
@@ -118,7 +124,7 @@ class FinancialTransactionConcurrencyTest {
                     }))
                     .toList();
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All withdrawal attempts should start");
-            awaitAccountLockWaiters(3);
+            awaitAccountLockWaiters(3, blockerPid);
 
             releaseLock.countDown();
             lockHolder.get(5, TimeUnit.SECONDS);
@@ -159,6 +165,7 @@ class FinancialTransactionConcurrencyTest {
         Long accountId = account.getId();
         Long destinationAccountId = destinationAccount.getId();
         List<Long> sortedAccountIds = List.of(accountId, destinationAccountId).stream().sorted().toList();
+        AtomicInteger lockHolderPid = new AtomicInteger();
         CountDownLatch lockHeld = new CountDownLatch(1);
         CountDownLatch releaseLock = new CountDownLatch(1);
         CountDownLatch attemptsStarted = new CountDownLatch(4);
@@ -166,12 +173,16 @@ class FinancialTransactionConcurrencyTest {
 
         try {
             Future<?> lockHolder = executor.submit(() -> inTransaction(() -> {
+                Integer backendPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                lockHolderPid.set(backendPid == null ? 0 : backendPid);
                 accountRepository.findAllByIdForUpdate(sortedAccountIds);
                 lockHeld.countDown();
                 await(releaseLock);
                 return null;
             }));
             assertTrue(lockHeld.await(5, TimeUnit.SECONDS), "Lock holder should acquire both account locks");
+            int blockerPid = lockHolderPid.get();
+            assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
 
             List<Future<OperationOutcome>> accountToDestinationFutures = IntStream.range(0, 2)
                     .mapToObj(ignored -> executor.submit(() -> {
@@ -188,7 +199,7 @@ class FinancialTransactionConcurrencyTest {
                     }))
                     .toList();
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All transfer attempts should start");
-            awaitAccountLockWaiters(4);
+            awaitAccountLockWaiters(4, blockerPid);
 
             releaseLock.countDown();
             lockHolder.get(5, TimeUnit.SECONDS);
@@ -308,10 +319,10 @@ class FinancialTransactionConcurrencyTest {
         return outcomes;
     }
 
-    private void awaitAccountLockWaiters(int expectedWaiters) {
+    private void awaitAccountLockWaiters(int expectedWaiters, int blockerPid) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
-            if (countAccountLockWaiters() == expectedWaiters) {
+            if (countAccountLockWaiters(blockerPid) == expectedWaiters) {
                 return;
             }
             try {
@@ -322,25 +333,27 @@ class FinancialTransactionConcurrencyTest {
                         "Interrupted while waiting for PostgreSQL account lock waiters", exception);
             }
         }
-        assertEquals(expectedWaiters, countAccountLockWaiters(),
+        assertEquals(expectedWaiters, countAccountLockWaiters(blockerPid),
                 "Expected competing transactions to be waiting on PostgreSQL account locks");
     }
 
-    private long countAccountLockWaiters() {
+    private long countAccountLockWaiters(int blockerPid) {
         Long waiting = jdbcTemplate.queryForObject("""
-                SELECT COUNT(DISTINCT account_locks.pid)
-                FROM pg_locks account_locks
-                JOIN pg_stat_activity activity ON activity.pid = account_locks.pid
-                WHERE account_locks.locktype = 'tuple'
-                  AND account_locks.relation = 'accounts'::regclass
-                  AND activity.state = 'active'
-                  AND activity.wait_event_type = 'Lock'
-                  AND EXISTS (
-                      SELECT 1 FROM pg_locks waiting_locks
-                      WHERE waiting_locks.pid = account_locks.pid
-                        AND NOT waiting_locks.granted
-                  )
-                """, Long.class);
+                WITH RECURSIVE blocked(pid) AS (
+                    SELECT waiting.pid
+                    FROM pg_stat_activity waiting
+                    WHERE waiting.state = 'active'
+                      AND waiting.wait_event_type = 'Lock'
+                      AND ? = ANY(pg_blocking_pids(waiting.pid))
+                    UNION
+                    SELECT waiting.pid
+                    FROM pg_stat_activity waiting
+                    JOIN blocked blocker ON blocker.pid = ANY(pg_blocking_pids(waiting.pid))
+                    WHERE waiting.state = 'active'
+                      AND waiting.wait_event_type = 'Lock'
+                )
+                SELECT COUNT(DISTINCT pid) FROM blocked
+                """, Long.class, blockerPid);
         return waiting == null ? 0 : waiting;
     }
 
