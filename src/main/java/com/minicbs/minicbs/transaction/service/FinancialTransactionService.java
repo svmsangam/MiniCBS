@@ -17,8 +17,12 @@ import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -27,8 +31,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
+import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Service
@@ -36,28 +41,47 @@ public class FinancialTransactionService {
 
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("99999999999999999.99");
     private static final String CLEARING_CODE = "CASH_CLEARING";
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+    private static final String IDEMPOTENCY_KEY_CONSTRAINT =
+            "uq_financial_transactions_idempotency_key";
+    private static final String IDEMPOTENCY_MISMATCH_MESSAGE =
+            "Idempotency key has already been used for a different request.";
 
     private final AccountRepository accountRepository;
     private final LedgerAccountRepository ledgerAccountRepository;
     private final FinancialTransactionRepository transactionRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate idempotencyResolutionTemplate;
 
     public FinancialTransactionService(AccountRepository accountRepository,
                                        LedgerAccountRepository ledgerAccountRepository,
                                        FinancialTransactionRepository transactionRepository,
                                        LedgerEntryRepository ledgerEntryRepository,
-                                       Clock clock) {
+                                       Clock clock,
+                                       PlatformTransactionManager transactionManager) {
         this.accountRepository = accountRepository;
         this.ledgerAccountRepository = ledgerAccountRepository;
         this.transactionRepository = transactionRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
         this.clock = clock;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.idempotencyResolutionTemplate = new TransactionTemplate(transactionManager);
+        this.idempotencyResolutionTemplate.setReadOnly(true);
+        this.idempotencyResolutionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    @Transactional
-    public FinancialTransactionResponse deposit(Long accountId, BigDecimal amount) {
+    public FinancialTransactionResponse deposit(String idempotencyKey, Long accountId, BigDecimal amount) {
+        String validatedKey = validateIdempotencyKey(idempotencyKey);
         BigDecimal normalizedAmount = validateAmount(amount);
+        String fingerprint = TransactionType.DEPOSIT.name() + ":" + accountId + ":" + normalizedAmount;
+        return executeIdempotently(validatedKey, fingerprint,
+                () -> depositInternal(accountId, normalizedAmount, validatedKey, fingerprint));
+    }
+
+    private FinancialTransactionResponse depositInternal(Long accountId, BigDecimal normalizedAmount,
+                                                         String idempotencyKey, String fingerprint) {
         Account account = lockAccount(accountId);
         if (account.getStatus() != AccountStatus.ACTIVE
                 && account.getStatus() != AccountStatus.SUSPENDED) {
@@ -81,8 +105,8 @@ public class FinancialTransactionService {
         transaction.setType(TransactionType.DEPOSIT);
         transaction.setAmount(normalizedAmount);
         transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setIdempotencyKey("DEPOSIT-INTERNAL-" + accountId + "-" + UUID.randomUUID());
-        transaction.setRequestFingerprint("DEPOSIT:" + accountId + ":" + normalizedAmount);
+        transaction.setIdempotencyKey(idempotencyKey);
+        transaction.setRequestFingerprint(fingerprint);
         transaction.setCreatedAt(currentTimestamp());
         FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
 
@@ -97,9 +121,16 @@ public class FinancialTransactionService {
         return new FinancialTransactionResponse(savedTransaction);
     }
 
-    @Transactional
-    public FinancialTransactionResponse withdraw(Long accountId, BigDecimal amount) {
+    public FinancialTransactionResponse withdraw(String idempotencyKey, Long accountId, BigDecimal amount) {
+        String validatedKey = validateIdempotencyKey(idempotencyKey);
         BigDecimal normalizedAmount = validateAmount(amount);
+        String fingerprint = TransactionType.WITHDRAWAL.name() + ":" + accountId + ":" + normalizedAmount;
+        return executeIdempotently(validatedKey, fingerprint,
+                () -> withdrawInternal(accountId, normalizedAmount, validatedKey, fingerprint));
+    }
+
+    private FinancialTransactionResponse withdrawInternal(Long accountId, BigDecimal normalizedAmount,
+                                                          String idempotencyKey, String fingerprint) {
         Account account = lockAccount(accountId);
         if (account.getStatus() != AccountStatus.ACTIVE) {
             throw new TransactionConflictException("A withdrawal requires an active account.");
@@ -120,8 +151,8 @@ public class FinancialTransactionService {
         transaction.setType(TransactionType.WITHDRAWAL);
         transaction.setAmount(normalizedAmount);
         transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setIdempotencyKey("WITHDRAWAL-INTERNAL-" + accountId + "-" + UUID.randomUUID());
-        transaction.setRequestFingerprint("WITHDRAWAL:" + accountId + ":" + normalizedAmount);
+        transaction.setIdempotencyKey(idempotencyKey);
+        transaction.setRequestFingerprint(fingerprint);
         transaction.setCreatedAt(currentTimestamp());
         FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
 
@@ -136,13 +167,23 @@ public class FinancialTransactionService {
         return new FinancialTransactionResponse(savedTransaction);
     }
 
-    @Transactional
-    public FinancialTransactionResponse transfer(Long sourceAccountId, Long destinationAccountId, BigDecimal amount) {
+    public FinancialTransactionResponse transfer(String idempotencyKey, Long sourceAccountId,
+                                                 Long destinationAccountId, BigDecimal amount) {
+        String validatedKey = validateIdempotencyKey(idempotencyKey);
         BigDecimal normalizedAmount = validateAmount(amount);
         if (Objects.equals(sourceAccountId, destinationAccountId)) {
             throw new TransactionValidationException("Source and destination accounts must be different.");
         }
+        String fingerprint = TransactionType.TRANSFER.name() + ":" + sourceAccountId + ":"
+                + destinationAccountId + ":" + normalizedAmount;
+        return executeIdempotently(validatedKey, fingerprint,
+                () -> transferInternal(sourceAccountId, destinationAccountId, normalizedAmount,
+                        validatedKey, fingerprint));
+    }
 
+    private FinancialTransactionResponse transferInternal(Long sourceAccountId, Long destinationAccountId,
+                                                          BigDecimal normalizedAmount, String idempotencyKey,
+                                                          String fingerprint) {
         List<Account> lockedAccounts = accountRepository.findAllByIdForUpdate(
                 List.of(sourceAccountId, destinationAccountId));
         Map<Long, Account> accountsById = lockedAccounts.stream()
@@ -187,9 +228,8 @@ public class FinancialTransactionService {
         transaction.setType(TransactionType.TRANSFER);
         transaction.setAmount(normalizedAmount);
         transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setIdempotencyKey("TRANSFER-INTERNAL-" + sourceAccountId + "-" + UUID.randomUUID());
-        transaction.setRequestFingerprint(
-                "TRANSFER:" + sourceAccountId + ":" + destinationAccountId + ":" + normalizedAmount);
+        transaction.setIdempotencyKey(idempotencyKey);
+        transaction.setRequestFingerprint(fingerprint);
         transaction.setCreatedAt(timestamp);
         FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
 
@@ -202,6 +242,68 @@ public class FinancialTransactionService {
         accountRepository.saveAllAndFlush(List.of(sourceAccount, destinationAccount));
         verifyBalanced(savedTransaction);
         return new FinancialTransactionResponse(savedTransaction);
+    }
+
+    private FinancialTransactionResponse executeIdempotently(
+            String idempotencyKey, String fingerprint,
+            Supplier<FinancialTransactionResponse> operation) {
+        try {
+            FinancialTransactionResponse response = transactionTemplate.execute(status -> {
+                Optional<FinancialTransaction> existing =
+                        transactionRepository.findByIdempotencyKey(idempotencyKey);
+                if (existing.isPresent()) {
+                    return replay(existing.get(), fingerprint);
+                }
+                return operation.get();
+            });
+            return Objects.requireNonNull(response, "Financial transaction operation returned no response.");
+        } catch (DataIntegrityViolationException exception) {
+            if (!isDuplicateIdempotencyKey(exception)) {
+                throw exception;
+            }
+            FinancialTransactionResponse response = idempotencyResolutionTemplate.execute(status -> {
+                FinancialTransaction winner = transactionRepository.findByIdempotencyKey(idempotencyKey)
+                        .orElseThrow(() -> new IllegalStateException(
+                                "Idempotency key conflict occurred but no winning transaction exists.", exception));
+                return replay(winner, fingerprint);
+            });
+            return Objects.requireNonNull(response, "Idempotency resolution returned no response.");
+        }
+    }
+
+    private FinancialTransactionResponse replay(FinancialTransaction existing, String fingerprint) {
+        if (!existing.getRequestFingerprint().equals(fingerprint)) {
+            throw new TransactionConflictException(IDEMPOTENCY_MISMATCH_MESSAGE);
+        }
+        return new FinancialTransactionResponse(existing);
+    }
+
+    private boolean isDuplicateIdempotencyKey(DataIntegrityViolationException exception) {
+        Throwable cause = exception;
+        while (cause != null) {
+            if (cause instanceof ConstraintViolationException constraintViolation
+                    && IDEMPOTENCY_KEY_CONSTRAINT.equalsIgnoreCase(constraintViolation.getConstraintName())) {
+                return true;
+            }
+            String message = cause.getMessage();
+            if (message != null && message.contains(IDEMPOTENCY_KEY_CONSTRAINT)) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+
+    private String validateIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new TransactionValidationException(
+                    "Idempotency-Key header is required and must not be blank.");
+        }
+        if (idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new TransactionValidationException(
+                    "Idempotency-Key header must not exceed " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters.");
+        }
+        return idempotencyKey;
     }
 
     private Account lockAccount(Long accountId) {

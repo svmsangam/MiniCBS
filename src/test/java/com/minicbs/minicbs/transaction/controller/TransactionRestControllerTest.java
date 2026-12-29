@@ -126,6 +126,7 @@ class TransactionRestControllerTest {
     @Test
     void depositReturnsCreatedLocationAndPersistsBalanceTransactionAndLedger() throws Exception {
         var result = mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "rest-deposit-key")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":25.50}"))
                 .andExpect(status().isCreated())
@@ -143,13 +144,16 @@ class TransactionRestControllerTest {
 
         assertEquals(new BigDecimal("125.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
-        assertTrue(transactionRepository.findById(transactionId).isPresent());
+        FinancialTransaction persisted = transactionRepository.findById(transactionId).orElseThrow();
+        assertEquals("rest-deposit-key", persisted.getIdempotencyKey());
+        assertEquals("DEPOSIT:" + account.getId() + ":25.50", persisted.getRequestFingerprint());
         assertDepositPosting(transactionId);
     }
 
     @Test
     void withdrawalReturnsCreatedLocationAndPersistsBalanceTransactionAndLedger() throws Exception {
         var result = mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "rest-withdrawal-key")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":25.50}"))
                 .andExpect(status().isCreated())
@@ -167,32 +171,40 @@ class TransactionRestControllerTest {
 
         assertEquals(new BigDecimal("74.50"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        FinancialTransaction persisted = transactionRepository.findById(transactionId).orElseThrow();
+        assertEquals("rest-withdrawal-key", persisted.getIdempotencyKey());
+        assertEquals("WITHDRAWAL:" + account.getId() + ":25.50", persisted.getRequestFingerprint());
         assertWithdrawalPosting(transactionId);
     }
 
     @Test
     void requestValidationFailuresReturnBadRequest() throws Exception {
         mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "validation-deposit-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":0,\"amount\":10.00}"))
                 .andExpect(status().isBadRequest());
 
         mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "validation-withdrawal-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + "}"))
                 .andExpect(status().isBadRequest());
 
         mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "validation-deposit-2")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":0.00}"))
                 .andExpect(status().isBadRequest());
 
         mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "validation-withdrawal-2")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":1.001}"))
                 .andExpect(status().isBadRequest());
 
         mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "validation-deposit-3")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":100000000000000000.00}"))
                 .andExpect(status().isBadRequest());
@@ -201,6 +213,7 @@ class TransactionRestControllerTest {
     @Test
     void unknownAccountReturnsNotFound() throws Exception {
         mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "unknown-account-deposit")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":999999999,\"amount\":10.00}"))
                 .andExpect(status().isNotFound());
@@ -212,6 +225,7 @@ class TransactionRestControllerTest {
         accountRepository.saveAndFlush(account);
 
         mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "suspended-withdrawal")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":10.00}"))
                 .andExpect(status().isConflict());
@@ -223,6 +237,7 @@ class TransactionRestControllerTest {
         accountRepository.saveAndFlush(account);
 
         mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "insufficient-funds-withdrawal")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":25.00}"))
                 .andExpect(status().isConflict());
@@ -239,6 +254,7 @@ class TransactionRestControllerTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "overflow-deposit")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountId\":" + account.getId() + ",\"amount\":0.02}"))
                 .andExpect(status().isConflict());
@@ -252,6 +268,7 @@ class TransactionRestControllerTest {
     @Test
     void transferReturnsCreatedLocationAndPersistsBalancesTransactionAndLedger() throws Exception {
         var result = mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "rest-transfer-key")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + destinationAccount.getId()
                                 + ",\"destinationAccountId\":" + account.getId()
@@ -278,9 +295,7 @@ class TransactionRestControllerTest {
         assertEquals(new BigDecimal("25.50"), persisted.getAmount());
         assertEquals("TRANSFER:" + destinationAccount.getId() + ":" + account.getId() + ":25.50",
                 persisted.getRequestFingerprint());
-        String keyPrefix = "TRANSFER-INTERNAL-" + destinationAccount.getId() + "-";
-        assertEquals(keyPrefix, persisted.getIdempotencyKey().substring(0, keyPrefix.length()));
-        java.util.UUID.fromString(persisted.getIdempotencyKey().substring(keyPrefix.length()));
+        assertEquals("rest-transfer-key", persisted.getIdempotencyKey());
 
         assertTransferPosting(transactionId, destinationAccount.getId(), account.getId(),
                 new BigDecimal("25.50"));
@@ -292,6 +307,7 @@ class TransactionRestControllerTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "same-account-transfer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":" + account.getId()
@@ -328,6 +344,7 @@ class TransactionRestControllerTest {
         };
         for (String body : invalidBodies) {
             mockMvc.perform(post("/api/transactions/transfers")
+                            .header("Idempotency-Key", "invalid-transfer-body")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(body))
                     .andExpect(status().isBadRequest());
@@ -344,11 +361,13 @@ class TransactionRestControllerTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "unknown-transfer-source")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":999999999,\"destinationAccountId\":"
                                 + destinationAccount.getId() + ",\"amount\":10.00}"))
                 .andExpect(status().isNotFound());
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "unknown-transfer-destination")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":999999999,\"amount\":10.00}"))
@@ -367,6 +386,7 @@ class TransactionRestControllerTest {
         account.setStatus(AccountStatus.SUSPENDED);
         account = accountRepository.saveAndFlush(account);
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "suspended-transfer-source")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":" + destinationAccount.getId()
@@ -378,6 +398,7 @@ class TransactionRestControllerTest {
         destinationAccount.setStatus(AccountStatus.SUSPENDED);
         destinationAccount = accountRepository.saveAndFlush(destinationAccount);
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "suspended-transfer-destination")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":" + destinationAccount.getId()
@@ -399,6 +420,7 @@ class TransactionRestControllerTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "insufficient-transfer-funds")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":" + destinationAccount.getId()
@@ -419,6 +441,7 @@ class TransactionRestControllerTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "overflow-transfer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourceAccountId\":" + account.getId()
                                 + ",\"destinationAccountId\":" + destinationAccount.getId()
@@ -429,6 +452,129 @@ class TransactionRestControllerTest {
         assertEquals(new BigDecimal("99999999999999999.98"), balanceOf(destinationAccount));
         assertEquals(transactionCountBefore, transactionRepository.count());
         assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    @Test
+    void missingOrMalformedIdempotencyKeyReturnsBadRequestWithoutChanges() throws Exception {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        String depositBody = "{\"accountId\":" + account.getId() + ",\"amount\":10.00}";
+        String withdrawalBody = "{\"accountId\":" + account.getId() + ",\"amount\":10.00}";
+        String transferBody = "{\"sourceAccountId\":" + account.getId()
+                + ",\"destinationAccountId\":" + destinationAccount.getId() + ",\"amount\":10.00}";
+
+        mockMvc.perform(post("/api/transactions/deposits")
+                        .contentType(MediaType.APPLICATION_JSON).content(depositBody))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/transactions/withdrawals")
+                        .contentType(MediaType.APPLICATION_JSON).content(withdrawalBody))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/transactions/transfers")
+                        .contentType(MediaType.APPLICATION_JSON).content(transferBody))
+                .andExpect(status().isBadRequest());
+
+        for (String key : List.of("   ", "k".repeat(256))) {
+            mockMvc.perform(post("/api/transactions/deposits")
+                            .header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON).content(depositBody))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post("/api/transactions/withdrawals")
+                            .header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON).content(withdrawalBody))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post("/api/transactions/transfers")
+                            .header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON).content(transferBody))
+                    .andExpect(status().isBadRequest());
+        }
+
+        assertBalancesUnchanged();
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    @Test
+    void identicalRetriesAcrossEndpointsReturnOriginalResultAndApplyEffectsOnce() throws Exception {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        String depositBody = "{\"accountId\":" + account.getId() + ",\"amount\":25.5}";
+        String withdrawalBody = "{\"accountId\":" + account.getId() + ",\"amount\":10.00}";
+        String transferBody = "{\"sourceAccountId\":" + account.getId()
+                + ",\"destinationAccountId\":" + destinationAccount.getId() + ",\"amount\":5.0}";
+
+        Long depositId = performTransaction("/api/transactions/deposits",
+                "rest-retry-deposit", depositBody);
+        Long depositRetryId = performTransaction("/api/transactions/deposits",
+                "rest-retry-deposit", depositBody);
+        Long withdrawalId = performTransaction("/api/transactions/withdrawals",
+                "rest-retry-withdrawal", withdrawalBody);
+        Long withdrawalRetryId = performTransaction("/api/transactions/withdrawals",
+                "rest-retry-withdrawal", withdrawalBody);
+        Long transferId = performTransaction("/api/transactions/transfers",
+                "rest-retry-transfer", transferBody);
+        Long transferRetryId = performTransaction("/api/transactions/transfers",
+                "rest-retry-transfer", transferBody);
+        createdTransactionIds.addAll(List.of(depositId, withdrawalId, transferId));
+
+        assertEquals(depositId, depositRetryId);
+        assertEquals(withdrawalId, withdrawalRetryId);
+        assertEquals(transferId, transferRetryId);
+        assertEquals(new BigDecimal("110.50"), balanceOf(account));
+        assertEquals(new BigDecimal("105.00"), balanceOf(destinationAccount));
+        assertEquals(transactionCountBefore + 3, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore + 6, ledgerEntryRepository.count());
+        assertEquals("DEPOSIT:" + account.getId() + ":25.50",
+                transactionRepository.findById(depositId).orElseThrow().getRequestFingerprint());
+        assertEquals("WITHDRAWAL:" + account.getId() + ":10.00",
+                transactionRepository.findById(withdrawalId).orElseThrow().getRequestFingerprint());
+        assertEquals("TRANSFER:" + account.getId() + ":" + destinationAccount.getId() + ":5.00",
+                transactionRepository.findById(transferId).orElseThrow().getRequestFingerprint());
+    }
+
+    @Test
+    void reuseOfIdempotencyKeyAcrossOperationTypesReturnsConflictWithoutChanges() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "rest-shared-key",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.00}");
+        createdTransactionIds.add(depositId);
+        long transactionCountAfterDeposit = transactionRepository.count();
+        long ledgerEntryCountAfterDeposit = ledgerEntryRepository.count();
+
+        mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", "rest-shared-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":" + account.getId() + ",\"amount\":25.00}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", "rest-shared-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourceAccountId\":" + account.getId()
+                                + ",\"destinationAccountId\":" + destinationAccount.getId()
+                                + ",\"amount\":25.00}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", "rest-shared-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":" + account.getId() + ",\"amount\":24.00}"))
+                .andExpect(status().isConflict());
+
+        assertEquals(new BigDecimal("125.00"), balanceOf(account));
+        assertEquals(new BigDecimal("100.00"), balanceOf(destinationAccount));
+        assertEquals(transactionCountAfterDeposit, transactionRepository.count());
+        assertEquals(ledgerEntryCountAfterDeposit, ledgerEntryRepository.count());
+    }
+
+    private Long performTransaction(String path, String idempotencyKey, String body) throws Exception {
+        var result = mockMvc.perform(post(path)
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode responseBody = objectMapper.readTree(result.getResponse().getContentAsString());
+        Long transactionId = responseBody.get("id").asLong();
+        assertEquals(path.substring(0, path.lastIndexOf('/')) + "/" + transactionId,
+                result.getResponse().getHeader("Location"));
+        return transactionId;
     }
 
     private void assertBalancesUnchanged() {

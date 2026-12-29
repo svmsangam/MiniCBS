@@ -32,7 +32,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -117,10 +119,10 @@ class FinancialTransactionConcurrencyTest {
             assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
 
             List<Future<OperationOutcome>> futures = IntStream.range(0, 3)
-                    .mapToObj(ignored -> executor.submit(() -> {
+                    .mapToObj(index -> executor.submit(() -> {
                         attemptsStarted.countDown();
                         return attempt(() -> transactionService.withdraw(
-                                accountId, new BigDecimal("40.00")));
+                                "concurrent-withdrawal-" + index, accountId, new BigDecimal("40.00")));
                     }))
                     .toList();
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All withdrawal attempts should start");
@@ -185,17 +187,19 @@ class FinancialTransactionConcurrencyTest {
             assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
 
             List<Future<OperationOutcome>> accountToDestinationFutures = IntStream.range(0, 2)
-                    .mapToObj(ignored -> executor.submit(() -> {
+                    .mapToObj(index -> executor.submit(() -> {
                         attemptsStarted.countDown();
                         return attempt(() -> transactionService.transfer(
-                                accountId, destinationAccountId, new BigDecimal("80.00")));
+                                "concurrent-transfer-a-" + index, accountId, destinationAccountId,
+                                new BigDecimal("80.00")));
                     }))
                     .toList();
             List<Future<OperationOutcome>> destinationToAccountFutures = IntStream.range(0, 2)
-                    .mapToObj(ignored -> executor.submit(() -> {
+                    .mapToObj(index -> executor.submit(() -> {
                         attemptsStarted.countDown();
                         return attempt(() -> transactionService.transfer(
-                                destinationAccountId, accountId, new BigDecimal("20.00")));
+                                "concurrent-transfer-b-" + index, destinationAccountId, accountId,
+                                new BigDecimal("20.00")));
                     }))
                     .toList();
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All transfer attempts should start");
@@ -250,6 +254,148 @@ class FinancialTransactionConcurrencyTest {
             releaseLock.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void concurrentIdenticalRequestsWithSameIdempotencyKeyReturnSameResultAndApplyOnce() throws Exception {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        Long accountId = account.getId();
+        AtomicInteger lockHolderPid = new AtomicInteger();
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        CountDownLatch attemptsStarted = new CountDownLatch(3);
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+
+        try {
+            Future<?> lockHolder = executor.submit(() -> inTransaction(() -> {
+                Integer backendPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                lockHolderPid.set(backendPid == null ? 0 : backendPid);
+                accountRepository.findByIdForUpdate(accountId).orElseThrow();
+                lockHeld.countDown();
+                await(releaseLock);
+                return null;
+            }));
+            assertTrue(lockHeld.await(5, TimeUnit.SECONDS), "Lock holder should acquire the account lock");
+            int blockerPid = lockHolderPid.get();
+            assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
+
+            List<Future<FinancialTransactionResponse>> futures = IntStream.range(0, 3)
+                    .mapToObj(ignored -> executor.submit(() -> {
+                        attemptsStarted.countDown();
+                        return transactionService.deposit("concurrent-identical-key", accountId,
+                                new BigDecimal("25.00"));
+                    }))
+                    .toList();
+            assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All duplicate requests should start");
+            awaitAccountLockWaiters(3, blockerPid);
+
+            releaseLock.countDown();
+            lockHolder.get(5, TimeUnit.SECONDS);
+            Set<Long> transactionIds = new HashSet<>();
+            for (Future<FinancialTransactionResponse> future : futures) {
+                transactionIds.add(future.get(10, TimeUnit.SECONDS).getId());
+            }
+
+            assertEquals(1, transactionIds.size());
+            Long transactionId = transactionIds.iterator().next();
+            assertEquals(new BigDecimal("125.00"),
+                    accountRepository.findById(accountId).orElseThrow().getBalance());
+            assertEquals(transactionCountBefore + 1, transactionRepository.count());
+            assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+            FinancialTransaction persisted = transactionRepository.findById(transactionId).orElseThrow();
+            assertEquals("concurrent-identical-key", persisted.getIdempotencyKey());
+            assertEquals("DEPOSIT:" + accountId + ":25.00", persisted.getRequestFingerprint());
+        } finally {
+            releaseLock.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentDuplicateKeyWithDifferentRequestsAllowsOneWinnerAndRollsBackLoser() throws Exception {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        Long accountId = account.getId();
+        Long destinationAccountId = destinationAccount.getId();
+        List<Long> sortedAccountIds = List.of(accountId, destinationAccountId).stream().sorted().toList();
+        AtomicInteger lockHolderPid = new AtomicInteger();
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        CountDownLatch attemptsStarted = new CountDownLatch(2);
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+
+        try {
+            Future<?> lockHolder = executor.submit(() -> inTransaction(() -> {
+                Integer backendPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                lockHolderPid.set(backendPid == null ? 0 : backendPid);
+                accountRepository.findAllByIdForUpdate(sortedAccountIds);
+                lockHeld.countDown();
+                await(releaseLock);
+                return null;
+            }));
+            assertTrue(lockHeld.await(5, TimeUnit.SECONDS), "Lock holder should acquire both account locks");
+            int blockerPid = lockHolderPid.get();
+            assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
+
+            List<Future<OperationOutcome>> futures = List.of(
+                    executor.submit(() -> {
+                        attemptsStarted.countDown();
+                        return attempt(() -> transactionService.deposit(
+                                "concurrent-mismatch-key", accountId, new BigDecimal("25.00")));
+                    }),
+                    executor.submit(() -> {
+                        attemptsStarted.countDown();
+                        return attempt(() -> transactionService.withdraw(
+                                "concurrent-mismatch-key", destinationAccountId, new BigDecimal("15.00")));
+                    }));
+            assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "Both conflicting requests should start");
+            awaitAccountLockWaiters(2, blockerPid);
+
+            releaseLock.countDown();
+            lockHolder.get(5, TimeUnit.SECONDS);
+            List<OperationOutcome> outcomes = awaitOutcomes(futures);
+
+            List<FinancialTransactionResponse> successes = outcomes.stream()
+                    .filter(OperationOutcome::succeeded)
+                    .map(OperationOutcome::response)
+                    .toList();
+            assertEquals(1, successes.size());
+            assertEquals(1, outcomes.stream().filter(outcome -> outcome.conflict() != null).count());
+
+            FinancialTransaction persisted = transactionRepository
+                    .findByIdempotencyKey("concurrent-mismatch-key").orElseThrow();
+            FinancialTransactionResponse winner = successes.get(0);
+            assertEquals(winner.getId(), persisted.getId());
+            assertEquals(transactionCountBefore + 1, transactionRepository.count());
+            assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+            assertEquals(1, countTransactionsByIdempotencyKey("concurrent-mismatch-key"));
+
+            BigDecimal accountBalance = accountRepository.findById(accountId).orElseThrow().getBalance();
+            BigDecimal destinationBalance =
+                    accountRepository.findById(destinationAccountId).orElseThrow().getBalance();
+            if (persisted.getType() == TransactionType.DEPOSIT) {
+                assertEquals(new BigDecimal("125.00"), accountBalance);
+                assertEquals(new BigDecimal("100.00"), destinationBalance);
+                assertEquals("DEPOSIT:" + accountId + ":25.00", persisted.getRequestFingerprint());
+            } else {
+                assertEquals(TransactionType.WITHDRAWAL, persisted.getType());
+                assertEquals(new BigDecimal("100.00"), accountBalance);
+                assertEquals(new BigDecimal("85.00"), destinationBalance);
+                assertEquals("WITHDRAWAL:" + destinationAccountId + ":15.00",
+                        persisted.getRequestFingerprint());
+            }
+        } finally {
+            releaseLock.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private long countTransactionsByIdempotencyKey(String idempotencyKey) {
+        Long count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM financial_transactions WHERE idempotency_key = ?
+                """, Long.class, idempotencyKey);
+        return count == null ? 0 : count;
     }
 
     private Account createAccount(Customer owner, String accountNumber, BigDecimal balance, Instant now) {

@@ -127,7 +127,8 @@ class FinancialTransactionServiceIntegrationTest {
 
     @Test
     void depositActiveAccountUpdatesBalanceAndCreatesBalancedEntries() {
-        FinancialTransactionResponse response = transactionService.deposit(account.getId(), new BigDecimal("25.50"));
+        FinancialTransactionResponse response = transactionService.deposit(
+                "deposit-active-key", account.getId(), new BigDecimal("25.50"));
 
         createdTransactionIds.add(response.getId());
 
@@ -141,7 +142,8 @@ class FinancialTransactionServiceIntegrationTest {
         account.setStatus(AccountStatus.SUSPENDED);
         account = accountRepository.saveAndFlush(account);
 
-        FinancialTransactionResponse response = transactionService.deposit(account.getId(), new BigDecimal("25.50"));
+        FinancialTransactionResponse response = transactionService.deposit(
+                "deposit-suspended-key", account.getId(), new BigDecimal("25.50"));
 
         createdTransactionIds.add(response.getId());
 
@@ -152,7 +154,8 @@ class FinancialTransactionServiceIntegrationTest {
 
     @Test
     void withdrawalActiveAccountUpdatesBalanceAndCreatesBalancedEntries() {
-        FinancialTransactionResponse response = transactionService.withdraw(account.getId(), new BigDecimal("25.50"));
+        FinancialTransactionResponse response = transactionService.withdraw(
+                "withdrawal-key", account.getId(), new BigDecimal("25.50"));
 
         createdTransactionIds.add(response.getId());
 
@@ -164,7 +167,7 @@ class FinancialTransactionServiceIntegrationTest {
     @Test
     void transferBetweenActiveAccountsUpdatesBothBalancesAndCreatesBalancedCustomerEntries() {
         FinancialTransactionResponse response = transactionService.transfer(
-                destinationAccount.getId(), account.getId(), new BigDecimal("25.5"));
+                "transfer-key", destinationAccount.getId(), account.getId(), new BigDecimal("25.5"));
 
         createdTransactionIds.add(response.getId());
 
@@ -182,8 +185,7 @@ class FinancialTransactionServiceIntegrationTest {
         assertEquals(new BigDecimal("25.50"), persisted.getAmount());
         assertEquals("TRANSFER:" + destinationAccount.getId() + ":" + account.getId() + ":25.50",
                 persisted.getRequestFingerprint());
-        String keyPrefix = "TRANSFER-INTERNAL-" + destinationAccount.getId() + "-";
-        java.util.UUID.fromString(persisted.getIdempotencyKey().substring(keyPrefix.length()));
+        assertEquals("transfer-key", persisted.getIdempotencyKey());
         assertTransferPosting(response.getId(), destinationAccount.getId(), account.getId(),
                 new BigDecimal("25.50"));
     }
@@ -196,37 +198,44 @@ class FinancialTransactionServiceIntegrationTest {
         Long destinationId = destinationAccount.getId();
 
         assertThrows(TransactionValidationException.class,
-                () -> transactionService.transfer(sourceId, sourceId, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-same-account", sourceId, sourceId,
+                        new BigDecimal("25.00")));
         assertThrows(AccountNotFoundException.class,
-                () -> transactionService.transfer(999999999L, destinationId, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-unknown-source", 999999999L, destinationId,
+                        new BigDecimal("25.00")));
         assertThrows(AccountNotFoundException.class,
-                () -> transactionService.transfer(sourceId, 999999999L, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-unknown-destination", sourceId, 999999999L,
+                        new BigDecimal("25.00")));
 
         account.setStatus(AccountStatus.SUSPENDED);
         account = accountRepository.saveAndFlush(account);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-suspended-source", sourceId, destinationId,
+                        new BigDecimal("25.00")));
         account.setStatus(AccountStatus.ACTIVE);
         account = accountRepository.saveAndFlush(account);
 
         destinationAccount.setStatus(AccountStatus.SUSPENDED);
         destinationAccount = accountRepository.saveAndFlush(destinationAccount);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-suspended-destination", sourceId, destinationId,
+                        new BigDecimal("25.00")));
         destinationAccount.setStatus(AccountStatus.ACTIVE);
         destinationAccount = accountRepository.saveAndFlush(destinationAccount);
 
         account.setBalance(new BigDecimal("10.00"));
         account = accountRepository.saveAndFlush(account);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+                () -> transactionService.transfer("reject-insufficient-funds", sourceId, destinationId,
+                        new BigDecimal("25.00")));
         account.setBalance(new BigDecimal("100.00"));
         account = accountRepository.saveAndFlush(account);
 
         destinationAccount.setBalance(new BigDecimal("99999999999999999.98"));
         destinationAccount = accountRepository.saveAndFlush(destinationAccount);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("0.02")));
+                () -> transactionService.transfer("reject-destination-overflow", sourceId, destinationId,
+                        new BigDecimal("0.02")));
         destinationAccount.setBalance(new BigDecimal("100.00"));
         destinationAccount = accountRepository.saveAndFlush(destinationAccount);
 
@@ -245,13 +254,13 @@ class FinancialTransactionServiceIntegrationTest {
         account.setStatus(AccountStatus.SUSPENDED);
         account = accountRepository.saveAndFlush(account);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.withdraw("withdraw-suspended", account.getId(), new BigDecimal("25.00")));
 
         account.setStatus(AccountStatus.ACTIVE);
         account.setBalance(new BigDecimal("10.00"));
         account = accountRepository.saveAndFlush(account);
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.withdraw("withdraw-insufficient", account.getId(), new BigDecimal("25.00")));
 
         assertEquals(new BigDecimal("10.00"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
@@ -265,9 +274,10 @@ class FinancialTransactionServiceIntegrationTest {
                 new BigDecimal("-1.00"), new BigDecimal("1.001"),
                 new BigDecimal("100000000000000000.00"))) {
             assertThrows(TransactionValidationException.class,
-                    () -> transactionService.deposit(account.getId(), amount));
+                    () -> transactionService.deposit("invalid-deposit", account.getId(), amount));
             assertThrows(TransactionValidationException.class,
-                    () -> transactionService.transfer(account.getId(), destinationAccount.getId(), amount));
+                    () -> transactionService.transfer("invalid-transfer", account.getId(),
+                            destinationAccount.getId(), amount));
         }
         assertEquals(new BigDecimal("100.00"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
@@ -284,7 +294,8 @@ class FinancialTransactionServiceIntegrationTest {
         long ledgerEntryCountBefore = ledgerEntryRepository.count();
 
         assertThrows(TransactionConflictException.class,
-                () -> transactionService.deposit(account.getId(), new BigDecimal("0.02")));
+                () -> transactionService.deposit("deposit-overflow-key", account.getId(),
+                        new BigDecimal("0.02")));
 
         assertEquals(new BigDecimal("99999999999999999.98"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
@@ -303,12 +314,123 @@ class FinancialTransactionServiceIntegrationTest {
                 .saveAllAndFlush(any());
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.deposit("ledger-failure-key", account.getId(), new BigDecimal("25.00")));
 
         assertEquals(BigDecimal.valueOf(balanceBefore).setScale(2),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
         assertEquals(transactionCountBefore, transactionRepository.count());
         assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    @Test
+    void identicalDepositRetryReturnsOriginalResultAndAppliesEffectsOnce() {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        FinancialTransactionResponse first = transactionService.deposit(
+                "idempotent-deposit-key", account.getId(), new BigDecimal("25.5"));
+        createdTransactionIds.add(first.getId());
+        FinancialTransactionResponse retry = transactionService.deposit(
+                "idempotent-deposit-key", account.getId(), new BigDecimal("25.50"));
+
+        assertEquals(first.getId(), retry.getId());
+        assertEquals(first.getType(), retry.getType());
+        assertEquals(first.getAmount(), retry.getAmount());
+        assertEquals(first.getStatus(), retry.getStatus());
+        assertEquals(first.getCreatedAt(), retry.getCreatedAt());
+        assertEquals(new BigDecimal("125.50"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore + 1, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+        FinancialTransaction persisted = transactionRepository.findById(first.getId()).orElseThrow();
+        assertEquals("idempotent-deposit-key", persisted.getIdempotencyKey());
+        assertEquals("DEPOSIT:" + account.getId() + ":25.50", persisted.getRequestFingerprint());
+    }
+
+    @Test
+    void identicalWithdrawalRetryReturnsOriginalResultAndAppliesEffectsOnce() {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        FinancialTransactionResponse first = transactionService.withdraw(
+                "idempotent-withdrawal-key", account.getId(), new BigDecimal("25.5"));
+        createdTransactionIds.add(first.getId());
+        FinancialTransactionResponse retry = transactionService.withdraw(
+                "idempotent-withdrawal-key", account.getId(), new BigDecimal("25.50"));
+
+        assertEquals(first.getId(), retry.getId());
+        assertEquals(first.getType(), retry.getType());
+        assertEquals(first.getAmount(), retry.getAmount());
+        assertEquals(first.getStatus(), retry.getStatus());
+        assertEquals(first.getCreatedAt(), retry.getCreatedAt());
+        assertEquals(new BigDecimal("74.50"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore + 1, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+        FinancialTransaction persisted = transactionRepository.findById(first.getId()).orElseThrow();
+        assertEquals("idempotent-withdrawal-key", persisted.getIdempotencyKey());
+        assertEquals("WITHDRAWAL:" + account.getId() + ":25.50", persisted.getRequestFingerprint());
+    }
+
+    @Test
+    void identicalTransferRetryReturnsOriginalResultAndAppliesEffectsOnce() {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        FinancialTransactionResponse first = transactionService.transfer(
+                "idempotent-transfer-key", destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.5"));
+        createdTransactionIds.add(first.getId());
+        FinancialTransactionResponse retry = transactionService.transfer(
+                "idempotent-transfer-key", destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.50"));
+
+        assertEquals(first.getId(), retry.getId());
+        assertEquals(first.getType(), retry.getType());
+        assertEquals(first.getAmount(), retry.getAmount());
+        assertEquals(first.getStatus(), retry.getStatus());
+        assertEquals(first.getCreatedAt(), retry.getCreatedAt());
+        assertEquals(new BigDecimal("74.50"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("125.50"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore + 1, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+        FinancialTransaction persisted = transactionRepository.findById(first.getId()).orElseThrow();
+        assertEquals("idempotent-transfer-key", persisted.getIdempotencyKey());
+        assertEquals("TRANSFER:" + destinationAccount.getId() + ":" + account.getId() + ":25.50",
+                persisted.getRequestFingerprint());
+    }
+
+    @Test
+    void mismatchedIdempotencyKeyReuseConflictsWithoutFinancialChanges() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "shared-integration-key", account.getId(), new BigDecimal("25.00"));
+        createdTransactionIds.add(deposit.getId());
+        long transactionCountAfterDeposit = transactionRepository.count();
+        long ledgerEntryCountAfterDeposit = ledgerEntryRepository.count();
+
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.deposit("shared-integration-key", account.getId(),
+                        new BigDecimal("26.00")));
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.deposit("shared-integration-key", destinationAccount.getId(),
+                        new BigDecimal("25.00")));
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.withdraw("shared-integration-key", account.getId(),
+                        new BigDecimal("25.00")));
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.transfer("shared-integration-key", account.getId(),
+                        destinationAccount.getId(), new BigDecimal("25.00")));
+
+        assertEquals(new BigDecimal("125.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountAfterDeposit, transactionRepository.count());
+        assertEquals(ledgerEntryCountAfterDeposit, ledgerEntryRepository.count());
+        assertEquals(deposit.getId(),
+                transactionRepository.findByIdempotencyKey("shared-integration-key").orElseThrow().getId());
     }
 
     private void assertDepositPosting(Long transactionId) {

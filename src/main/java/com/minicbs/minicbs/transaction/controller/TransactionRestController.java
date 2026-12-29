@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -18,6 +19,8 @@ import java.net.URI;
 @RequestMapping("/api/transactions")
 public class TransactionRestController {
 
+    private static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
     private final FinancialTransactionService transactionService;
 
     public TransactionRestController(FinancialTransactionService transactionService) {
@@ -25,25 +28,32 @@ public class TransactionRestController {
     }
 
     @PostMapping("/deposits")
-    public ResponseEntity<FinancialTransactionResponse> deposit(@Valid @RequestBody DepositRequest request) {
+    public ResponseEntity<FinancialTransactionResponse> deposit(
+            @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @Valid @RequestBody DepositRequest request) {
         FinancialTransactionResponse transaction = transactionService.deposit(
-                request.getAccountId(), request.getAmount());
+                idempotencyKey, request.getAccountId(), request.getAmount());
         return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
                 .body(transaction);
     }
 
     @PostMapping("/withdrawals")
-    public ResponseEntity<FinancialTransactionResponse> withdraw(@Valid @RequestBody WithdrawalRequest request) {
+    public ResponseEntity<FinancialTransactionResponse> withdraw(
+            @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @Valid @RequestBody WithdrawalRequest request) {
         FinancialTransactionResponse transaction = transactionService.withdraw(
-                request.getAccountId(), request.getAmount());
+                idempotencyKey, request.getAccountId(), request.getAmount());
         return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
                 .body(transaction);
     }
 
     @PostMapping("/transfers")
-    public ResponseEntity<FinancialTransactionResponse> transfer(@Valid @RequestBody TransferRequest request) {
+    public ResponseEntity<FinancialTransactionResponse> transfer(
+            @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @Valid @RequestBody TransferRequest request) {
         FinancialTransactionResponse transaction = transactionService.transfer(
-                request.getSourceAccountId(), request.getDestinationAccountId(), request.getAmount());
+                idempotencyKey, request.getSourceAccountId(), request.getDestinationAccountId(),
+                request.getAmount());
         return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
                 .body(transaction);
     }

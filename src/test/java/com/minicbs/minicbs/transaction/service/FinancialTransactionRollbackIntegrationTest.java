@@ -91,18 +91,23 @@ class FinancialTransactionRollbackIntegrationTest {
     @AfterEach
     void removeTestRecords() {
         removeRollbackTriggers();
-        if (account != null) deleteInternalTransactions(account.getId());
-        if (destinationAccount != null) deleteInternalTransactions(destinationAccount.getId());
+        if (account != null) deleteTransactionsForAccount(account.getId());
+        if (destinationAccount != null) deleteTransactionsForAccount(destinationAccount.getId());
         deleteAccountAndMapping(account);
         deleteAccountAndMapping(destinationAccount);
         if (customer != null) customerRepository.deleteById(customer.getId());
     }
 
-    private void deleteInternalTransactions(Long accountId) {
-        String pattern = "%-INTERNAL-" + accountId + "-%";
-        jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id IN "
-                + "(SELECT id FROM financial_transactions WHERE idempotency_key LIKE ?)", pattern);
-        jdbcTemplate.update("DELETE FROM financial_transactions WHERE idempotency_key LIKE ?", pattern);
+    private void deleteTransactionsForAccount(Long accountId) {
+        java.util.List<Long> transactionIds = jdbcTemplate.queryForList("""
+                SELECT DISTINCT le.transaction_id FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE la.account_id = ?
+                """, Long.class, accountId);
+        for (Long transactionId : transactionIds) {
+            jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
+            jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
+        }
     }
 
     private void deleteAccountAndMapping(Account accountToDelete) {
@@ -120,7 +125,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installTransactionInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.deposit("rollback-deposit-tx", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -132,7 +138,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installTransactionInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.withdraw("rollback-withdraw-tx", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -144,7 +151,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installLedgerEntryInsertTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.deposit("rollback-deposit-ledger", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -156,7 +164,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installWithdrawalLedgerEntryTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.withdraw("rollback-withdraw-ledger", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -168,8 +177,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installTransferLedgerEntryTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.transfer(account.getId(), destinationAccount.getId(),
-                        new BigDecimal("25.00")));
+                () -> transactionService.transfer("rollback-transfer-ledger", account.getId(),
+                        destinationAccount.getId(), new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -181,7 +190,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installAccountUpdateTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.deposit(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.deposit("rollback-deposit-account", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -193,7 +203,8 @@ class FinancialTransactionRollbackIntegrationTest {
         installAccountUpdateTrigger();
 
         assertThrows(DataIntegrityViolationException.class,
-                () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+                () -> transactionService.withdraw("rollback-withdraw-account", account.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();

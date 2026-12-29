@@ -177,6 +177,17 @@ class FinancialTransactionPersistenceTest {
     }
 
     @Test
+    void databaseRejectsDuplicateIdempotencyKeyAcrossOperationTypes() {
+        createTransaction("globally-unique-key", "deposit:1", null);
+
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update("""
+                INSERT INTO financial_transactions
+                    (transaction_type, amount, status, idempotency_key, request_fingerprint, created_at)
+                VALUES ('WITHDRAWAL', 10.00, 'COMPLETED', 'globally-unique-key', 'withdrawal:1', ?)
+                """, java.sql.Timestamp.from(Instant.now())));
+    }
+
+    @Test
     void databaseRejectsDuplicateReversalRelationship() {
         FinancialTransaction original = createTransaction("original", "original", null);
         createTransaction("first-reversal", "reversal", original);
