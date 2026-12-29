@@ -40,6 +40,7 @@ class FinancialTransactionRollbackIntegrationTest {
 
     private Customer customer;
     private Account account;
+    private Account destinationAccount;
 
     @BeforeEach
     void createCustomerAccountAndLedgerMapping() {
@@ -53,8 +54,9 @@ class FinancialTransactionRollbackIntegrationTest {
         customer.setUpdatedAt(now);
         customer = customerRepository.saveAndFlush(customer);
 
+        long accountSequence = System.nanoTime();
         account = new Account();
-        account.setAccountNumber("ACC" + String.format("%012d", System.nanoTime()));
+        account.setAccountNumber("ACC" + String.format("%012d", accountSequence));
         account.setCustomer(customer);
         account.setType(AccountType.SAVINGS);
         account.setStatus(AccountStatus.ACTIVE);
@@ -68,22 +70,48 @@ class FinancialTransactionRollbackIntegrationTest {
         customerLedger.setCode("CUSTOMER-" + account.getId());
         customerLedger.setAccountType(LedgerAccountType.CUSTOMER);
         ledgerAccountRepository.saveAndFlush(customerLedger);
+
+        destinationAccount = new Account();
+        destinationAccount.setAccountNumber("ACC" + String.format("%012d", accountSequence + 1));
+        destinationAccount.setCustomer(customer);
+        destinationAccount.setType(AccountType.SAVINGS);
+        destinationAccount.setStatus(AccountStatus.ACTIVE);
+        destinationAccount.setBalance(new BigDecimal("100.00"));
+        destinationAccount.setOpenedAt(now);
+        destinationAccount.setUpdatedAt(now);
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+
+        LedgerAccount destinationLedger = new LedgerAccount();
+        destinationLedger.setAccount(destinationAccount);
+        destinationLedger.setCode("CUSTOMER-" + destinationAccount.getId());
+        destinationLedger.setAccountType(LedgerAccountType.CUSTOMER);
+        ledgerAccountRepository.saveAndFlush(destinationLedger);
     }
 
     @AfterEach
     void removeTestRecords() {
         removeRollbackTriggers();
-        if (account != null) {
-            jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id IN "
-                    + "(SELECT id FROM financial_transactions WHERE idempotency_key LIKE ?)",
-                    "%-INTERNAL-" + account.getId() + "-%");
-            jdbcTemplate.update("DELETE FROM financial_transactions WHERE idempotency_key LIKE ?",
-                    "%-INTERNAL-" + account.getId() + "-%");
-            ledgerAccountRepository.findByAccountId(account.getId())
-                    .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
-            accountRepository.deleteById(account.getId());
-        }
+        if (account != null) deleteInternalTransactions(account.getId());
+        if (destinationAccount != null) deleteInternalTransactions(destinationAccount.getId());
+        deleteAccountAndMapping(account);
+        deleteAccountAndMapping(destinationAccount);
         if (customer != null) customerRepository.deleteById(customer.getId());
+    }
+
+    private void deleteInternalTransactions(Long accountId) {
+        String pattern = "%-INTERNAL-" + accountId + "-%";
+        jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id IN "
+                + "(SELECT id FROM financial_transactions WHERE idempotency_key LIKE ?)", pattern);
+        jdbcTemplate.update("DELETE FROM financial_transactions WHERE idempotency_key LIKE ?", pattern);
+    }
+
+    private void deleteAccountAndMapping(Account accountToDelete) {
+        if (accountToDelete == null) {
+            return;
+        }
+        ledgerAccountRepository.findByAccountId(accountToDelete.getId())
+                .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
+        accountRepository.deleteById(accountToDelete.getId());
     }
 
     @Test
@@ -129,6 +157,19 @@ class FinancialTransactionRollbackIntegrationTest {
 
         assertThrows(DataIntegrityViolationException.class,
                 () -> transactionService.withdraw(account.getId(), new BigDecimal("25.00")));
+
+        assertUnchanged(baseline);
+        assertClearingLedgerIntact();
+    }
+
+    @Test
+    void transferRollsBackWhenDestinationLedgerEntryPersistenceFailsAfterSourceDebitInsert() {
+        Baseline baseline = captureBaseline();
+        installTransferLedgerEntryTrigger();
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> transactionService.transfer(account.getId(), destinationAccount.getId(),
+                        new BigDecimal("25.00")));
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
@@ -200,6 +241,20 @@ class FinancialTransactionRollbackIntegrationTest {
                 + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
     }
 
+    private void installTransferLedgerEntryTrigger() {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE destination_mapping_id BIGINT; transaction_fingerprint TEXT; BEGIN "
+                + "SELECT id INTO destination_mapping_id FROM ledger_accounts WHERE account_id = " + destinationAccount.getId() + " LIMIT 1; "
+                + "SELECT request_fingerprint INTO transaction_fingerprint FROM financial_transactions WHERE id = NEW.transaction_id; "
+                + "IF NEW.ledger_account_id = destination_mapping_id AND NEW.direction = 'CREDIT' "
+                + "AND transaction_fingerprint LIKE 'TRANSFER:" + account.getId() + ":" + destinationAccount.getId() + ":%' THEN "
+                + "RAISE EXCEPTION 'forced transfer destination credit insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
+                + "BEFORE INSERT ON ledger_entries "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
+    }
+
     private void installAccountUpdateTrigger() {
         jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_account_update() "
                 + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
@@ -223,6 +278,7 @@ class FinancialTransactionRollbackIntegrationTest {
     private Baseline captureBaseline() {
         return new Baseline(
                 accountRepository.findById(account.getId()).orElseThrow().getBalance(),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance(),
                 transactionRepository.count(),
                 ledgerEntryRepository.count(),
                 ledgerAccountRepository.count());
@@ -231,6 +287,8 @@ class FinancialTransactionRollbackIntegrationTest {
     private void assertUnchanged(Baseline baseline) {
         assertEquals(baseline.balance(),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(baseline.destinationBalance(),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
         assertEquals(baseline.transactionCount(), transactionRepository.count());
         assertEquals(baseline.ledgerEntryCount(), ledgerEntryRepository.count());
         assertEquals(baseline.ledgerAccountCount(), ledgerAccountRepository.count());
@@ -242,7 +300,7 @@ class FinancialTransactionRollbackIntegrationTest {
         assertNull(clearing.getAccount());
     }
 
-    private record Baseline(BigDecimal balance, long transactionCount,
+    private record Baseline(BigDecimal balance, BigDecimal destinationBalance, long transactionCount,
                             long ledgerEntryCount, long ledgerAccountCount) {
     }
 }

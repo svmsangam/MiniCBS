@@ -145,6 +145,165 @@ class FinancialTransactionServiceTest {
     }
 
     @Test
+    void transferLocksBothAccountsAndPostsCustomerDebitAndCredit() {
+        Account source = account(52L, AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        Account destination = account(51L, AccountStatus.ACTIVE, new BigDecimal("40.00"));
+        LedgerAccount sourceLedger = ledgerAccount(52L, LedgerAccountType.CUSTOMER);
+        LedgerAccount destinationLedger = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
+        when(accountRepository.findAllByIdForUpdate(List.of(52L, 51L)))
+                .thenReturn(List.of(destination, source));
+        when(ledgerAccountRepository.findByAccountId(52L)).thenReturn(Optional.of(sourceLedger));
+        when(ledgerAccountRepository.findByAccountId(51L)).thenReturn(Optional.of(destinationLedger));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 805L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(805L)).thenAnswer(invocation -> balancedEntries(25.50));
+
+        FinancialTransactionResponse response = service.transfer(52L, 51L, new BigDecimal("25.5"));
+
+        assertEquals(new BigDecimal("74.50"), source.getBalance());
+        assertEquals(new BigDecimal("65.50"), destination.getBalance());
+        assertEquals(805L, response.getId());
+        assertEquals(TransactionType.TRANSFER, response.getType());
+        assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+        assertEquals(new BigDecimal("25.50"), response.getAmount());
+
+        ArgumentCaptor<FinancialTransaction> transactionCaptor = ArgumentCaptor.forClass(FinancialTransaction.class);
+        verify(transactionRepository).saveAndFlush(transactionCaptor.capture());
+        FinancialTransaction savedTransaction = transactionCaptor.getValue();
+        assertEquals(TransactionType.TRANSFER, savedTransaction.getType());
+        assertEquals(TransactionStatus.COMPLETED, savedTransaction.getStatus());
+        assertEquals(new BigDecimal("25.50"), savedTransaction.getAmount());
+        assertEquals("TRANSFER:52:51:25.50", savedTransaction.getRequestFingerprint());
+        String suffix = savedTransaction.getIdempotencyKey()
+                .substring("TRANSFER-INTERNAL-52-".length());
+        java.util.UUID.fromString(suffix);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LedgerEntry>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerEntryRepository).saveAllAndFlush(ledgerCaptor.capture());
+        List<LedgerEntry> entries = ledgerCaptor.getValue();
+        assertEquals(2, entries.size());
+        assertEquals(sourceLedger, entries.get(0).getLedgerAccount());
+        assertEquals(LedgerEntryDirection.DEBIT, entries.get(0).getDirection());
+        assertEquals(new BigDecimal("25.50"), entries.get(0).getAmount());
+        assertEquals(destinationLedger, entries.get(1).getLedgerAccount());
+        assertEquals(LedgerEntryDirection.CREDIT, entries.get(1).getDirection());
+        assertEquals(new BigDecimal("25.50"), entries.get(1).getAmount());
+
+        verify(accountRepository).saveAllAndFlush(List.of(source, destination));
+        verify(accountRepository, never()).findByIdForUpdate(any());
+        verify(ledgerAccountRepository, never()).findByCode("CASH_CLEARING");
+    }
+
+    @Test
+    void transferRejectsSameSourceAndDestinationAccountBeforeLocking() {
+        assertThrows(TransactionValidationException.class,
+                () -> service.transfer(51L, 51L, new BigDecimal("10.00")));
+
+        verify(accountRepository, never()).findAllByIdForUpdate(any());
+        verify(accountRepository, never()).findByIdForUpdate(any());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsUnknownSourceAccountWithoutPosting() {
+        Account destination = account(52L, AccountStatus.ACTIVE, new BigDecimal("50.00"));
+        when(accountRepository.findAllByIdForUpdate(List.of(99L, 52L))).thenReturn(List.of(destination));
+
+        assertThrows(AccountNotFoundException.class,
+                () -> service.transfer(99L, 52L, new BigDecimal("10.00")));
+
+        assertEquals(new BigDecimal("50.00"), destination.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsUnknownDestinationAccountWithoutPosting() {
+        Account source = account(51L, AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 99L))).thenReturn(List.of(source));
+
+        assertThrows(AccountNotFoundException.class,
+                () -> service.transfer(51L, 99L, new BigDecimal("10.00")));
+
+        assertEquals(new BigDecimal("100.00"), source.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsSuspendedSourceAccountWithoutPosting() {
+        Account source = account(51L, AccountStatus.SUSPENDED, new BigDecimal("100.00"));
+        Account destination = account(52L, AccountStatus.ACTIVE, new BigDecimal("50.00"));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 52L))).thenReturn(List.of(source, destination));
+
+        assertThrows(TransactionConflictException.class,
+                () -> service.transfer(51L, 52L, new BigDecimal("25.00")));
+
+        assertEquals(new BigDecimal("100.00"), source.getBalance());
+        assertEquals(new BigDecimal("50.00"), destination.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsSuspendedDestinationAccountWithoutPosting() {
+        Account source = account(51L, AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        Account destination = account(52L, AccountStatus.SUSPENDED, new BigDecimal("50.00"));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 52L))).thenReturn(List.of(source, destination));
+
+        assertThrows(TransactionConflictException.class,
+                () -> service.transfer(51L, 52L, new BigDecimal("25.00")));
+
+        assertEquals(new BigDecimal("100.00"), source.getBalance());
+        assertEquals(new BigDecimal("50.00"), destination.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsInsufficientSourceFundsWithoutPosting() {
+        Account source = account(51L, AccountStatus.ACTIVE, new BigDecimal("10.00"));
+        Account destination = account(52L, AccountStatus.ACTIVE, new BigDecimal("50.00"));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 52L))).thenReturn(List.of(source, destination));
+
+        assertThrows(TransactionConflictException.class,
+                () -> service.transfer(51L, 52L, new BigDecimal("25.00")));
+
+        assertEquals(new BigDecimal("10.00"), source.getBalance());
+        assertEquals(new BigDecimal("50.00"), destination.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void transferRejectsDestinationBalanceOverflowWithoutPosting() {
+        Account source = account(51L, AccountStatus.ACTIVE, new BigDecimal("100.00"));
+        Account destination = account(52L, AccountStatus.ACTIVE,
+                new BigDecimal("99999999999999999.98"));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 52L))).thenReturn(List.of(source, destination));
+
+        assertThrows(TransactionConflictException.class,
+                () -> service.transfer(51L, 52L, new BigDecimal("0.02")));
+
+        assertEquals(new BigDecimal("100.00"), source.getBalance());
+        assertEquals(new BigDecimal("99999999999999999.98"), destination.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
     void invalidAmountsAreRejectedWithoutFinancialChanges() {
         for (BigDecimal amount : java.util.Arrays.asList(
                 null,
@@ -154,8 +313,10 @@ class FinancialTransactionServiceTest {
                 new BigDecimal("100000000000000000.00"))) {
             assertThrows(TransactionValidationException.class, () -> service.deposit(51L, amount));
             assertThrows(TransactionValidationException.class, () -> service.withdraw(51L, amount));
+            assertThrows(TransactionValidationException.class, () -> service.transfer(51L, 52L, amount));
         }
         verify(accountRepository, never()).findByIdForUpdate(any());
+        verify(accountRepository, never()).findAllByIdForUpdate(any());
         verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
     }
 
@@ -202,8 +363,12 @@ class FinancialTransactionServiceTest {
     }
 
     private Account account(AccountStatus status, BigDecimal balance) {
+        return account(51L, status, balance);
+    }
+
+    private Account account(Long id, AccountStatus status, BigDecimal balance) {
         Account account = new Account();
-        ReflectionTestUtils.setField(account, "id", 51L);
+        ReflectionTestUtils.setField(account, "id", id);
         account.setStatus(status);
         account.setBalance(balance);
         return account;

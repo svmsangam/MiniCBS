@@ -5,14 +5,18 @@ import com.minicbs.minicbs.account.entity.AccountStatus;
 import com.minicbs.minicbs.account.entity.AccountType;
 import com.minicbs.minicbs.account.entity.LedgerAccount;
 import com.minicbs.minicbs.account.entity.LedgerAccountType;
+import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
 import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
+import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
 import com.minicbs.minicbs.transaction.entity.LedgerEntry;
 import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
+import com.minicbs.minicbs.transaction.entity.TransactionStatus;
+import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
@@ -51,6 +55,7 @@ class FinancialTransactionServiceIntegrationTest {
 
     private Customer customer;
     private Account account;
+    private Account destinationAccount;
     private final List<Long> createdTransactionIds = new ArrayList<>();
 
     @BeforeEach
@@ -64,8 +69,9 @@ class FinancialTransactionServiceIntegrationTest {
         customer.setUpdatedAt(now);
         customer = customerRepository.saveAndFlush(customer);
 
+        long accountSequence = System.nanoTime();
         account = new Account();
-        account.setAccountNumber("ACC" + String.format("%012d", System.nanoTime()));
+        account.setAccountNumber("ACC" + String.format("%012d", accountSequence));
         account.setCustomer(customer);
         account.setType(AccountType.SAVINGS);
         account.setStatus(AccountStatus.ACTIVE);
@@ -79,6 +85,22 @@ class FinancialTransactionServiceIntegrationTest {
         customerLedger.setCode("CUSTOMER-" + account.getId());
         customerLedger.setAccountType(LedgerAccountType.CUSTOMER);
         ledgerAccountRepository.saveAndFlush(customerLedger);
+
+        destinationAccount = new Account();
+        destinationAccount.setAccountNumber("ACC" + String.format("%012d", accountSequence + 1));
+        destinationAccount.setCustomer(customer);
+        destinationAccount.setType(AccountType.SAVINGS);
+        destinationAccount.setStatus(AccountStatus.ACTIVE);
+        destinationAccount.setBalance(new BigDecimal("100.00"));
+        destinationAccount.setOpenedAt(now);
+        destinationAccount.setUpdatedAt(now);
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+
+        LedgerAccount destinationLedger = new LedgerAccount();
+        destinationLedger.setAccount(destinationAccount);
+        destinationLedger.setCode("CUSTOMER-" + destinationAccount.getId());
+        destinationLedger.setAccountType(LedgerAccountType.CUSTOMER);
+        ledgerAccountRepository.saveAndFlush(destinationLedger);
     }
 
     @AfterEach
@@ -89,12 +111,18 @@ class FinancialTransactionServiceIntegrationTest {
         }
         createdTransactionIds.clear();
 
-        if (account != null) {
-            ledgerAccountRepository.findByAccountId(account.getId())
-                    .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
-            accountRepository.deleteById(account.getId());
-        }
+        deleteAccountAndLedgerMapping(account);
+        deleteAccountAndLedgerMapping(destinationAccount);
         if (customer != null) customerRepository.deleteById(customer.getId());
+    }
+
+    private void deleteAccountAndLedgerMapping(Account accountToDelete) {
+        if (accountToDelete == null) {
+            return;
+        }
+        ledgerAccountRepository.findByAccountId(accountToDelete.getId())
+                .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId()));
+        accountRepository.deleteById(accountToDelete.getId());
     }
 
     @Test
@@ -134,6 +162,83 @@ class FinancialTransactionServiceIntegrationTest {
     }
 
     @Test
+    void transferBetweenActiveAccountsUpdatesBothBalancesAndCreatesBalancedCustomerEntries() {
+        FinancialTransactionResponse response = transactionService.transfer(
+                destinationAccount.getId(), account.getId(), new BigDecimal("25.5"));
+
+        createdTransactionIds.add(response.getId());
+
+        assertEquals(TransactionType.TRANSFER, response.getType());
+        assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+        assertEquals(new BigDecimal("25.50"), response.getAmount());
+        assertEquals(new BigDecimal("74.50"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("125.50"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+
+        FinancialTransaction persisted = transactionRepository.findById(response.getId()).orElseThrow();
+        assertEquals(TransactionType.TRANSFER, persisted.getType());
+        assertEquals(TransactionStatus.COMPLETED, persisted.getStatus());
+        assertEquals(new BigDecimal("25.50"), persisted.getAmount());
+        assertEquals("TRANSFER:" + destinationAccount.getId() + ":" + account.getId() + ":25.50",
+                persisted.getRequestFingerprint());
+        String keyPrefix = "TRANSFER-INTERNAL-" + destinationAccount.getId() + "-";
+        java.util.UUID.fromString(persisted.getIdempotencyKey().substring(keyPrefix.length()));
+        assertTransferPosting(response.getId(), destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.50"));
+    }
+
+    @Test
+    void rejectedTransfersLeaveBalancesTransactionsAndLedgerEntriesUnchanged() {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        Long sourceId = account.getId();
+        Long destinationId = destinationAccount.getId();
+
+        assertThrows(TransactionValidationException.class,
+                () -> transactionService.transfer(sourceId, sourceId, new BigDecimal("25.00")));
+        assertThrows(AccountNotFoundException.class,
+                () -> transactionService.transfer(999999999L, destinationId, new BigDecimal("25.00")));
+        assertThrows(AccountNotFoundException.class,
+                () -> transactionService.transfer(sourceId, 999999999L, new BigDecimal("25.00")));
+
+        account.setStatus(AccountStatus.SUSPENDED);
+        account = accountRepository.saveAndFlush(account);
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+        account.setStatus(AccountStatus.ACTIVE);
+        account = accountRepository.saveAndFlush(account);
+
+        destinationAccount.setStatus(AccountStatus.SUSPENDED);
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+        destinationAccount.setStatus(AccountStatus.ACTIVE);
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+
+        account.setBalance(new BigDecimal("10.00"));
+        account = accountRepository.saveAndFlush(account);
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("25.00")));
+        account.setBalance(new BigDecimal("100.00"));
+        account = accountRepository.saveAndFlush(account);
+
+        destinationAccount.setBalance(new BigDecimal("99999999999999999.98"));
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.transfer(sourceId, destinationId, new BigDecimal("0.02")));
+        destinationAccount.setBalance(new BigDecimal("100.00"));
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(sourceId).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(destinationId).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    @Test
     void withdrawalSuspendedAndInsufficientFundsLeaveNoFinancialChanges() {
         long transactionCount = transactionRepository.count();
 
@@ -161,9 +266,13 @@ class FinancialTransactionServiceIntegrationTest {
                 new BigDecimal("100000000000000000.00"))) {
             assertThrows(TransactionValidationException.class,
                     () -> transactionService.deposit(account.getId(), amount));
+            assertThrows(TransactionValidationException.class,
+                    () -> transactionService.transfer(account.getId(), destinationAccount.getId(), amount));
         }
         assertEquals(new BigDecimal("100.00"),
                 accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
         assertEquals(transactionCount, transactionRepository.count());
     }
 
@@ -240,6 +349,47 @@ class FinancialTransactionServiceIntegrationTest {
                 WHERE le.transaction_id = ? AND la.code = 'CASH_CLEARING'
                 """, String.class, transactionId);
         assertEquals("CREDIT", clearingDirection);
+
+        assertBalanced(entries);
+    }
+
+    private void assertTransferPosting(Long transactionId, Long sourceAccountId,
+                                       Long destinationAccountId, BigDecimal amount) {
+        List<LedgerEntry> entries = ledgerEntryRepository.findAllByTransactionId(transactionId);
+        assertEquals(2, entries.size());
+
+        String sourceDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, "CUSTOMER-" + sourceAccountId);
+        assertEquals("DEBIT", sourceDirection);
+        BigDecimal sourceAmount = jdbcTemplate.queryForObject("""
+                SELECT le.amount FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, BigDecimal.class, transactionId, "CUSTOMER-" + sourceAccountId);
+        assertEquals(amount, sourceAmount);
+
+        String destinationDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, "CUSTOMER-" + destinationAccountId);
+        assertEquals("CREDIT", destinationDirection);
+        BigDecimal destinationAmount = jdbcTemplate.queryForObject("""
+                SELECT le.amount FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, BigDecimal.class, transactionId, "CUSTOMER-" + destinationAccountId);
+        assertEquals(amount, destinationAmount);
+
+        Integer clearingEntries = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = 'CASH_CLEARING'
+                """, Integer.class, transactionId);
+        assertEquals(0, clearingEntries);
 
         assertBalanced(entries);
     }

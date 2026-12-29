@@ -24,7 +24,12 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class FinancialTransactionService {
@@ -127,6 +132,74 @@ public class FinancialTransactionService {
         ledgerEntryRepository.saveAllAndFlush(java.util.List.of(customerDebit, clearingCredit));
 
         accountRepository.saveAndFlush(account);
+        verifyBalanced(savedTransaction);
+        return new FinancialTransactionResponse(savedTransaction);
+    }
+
+    @Transactional
+    public FinancialTransactionResponse transfer(Long sourceAccountId, Long destinationAccountId, BigDecimal amount) {
+        BigDecimal normalizedAmount = validateAmount(amount);
+        if (Objects.equals(sourceAccountId, destinationAccountId)) {
+            throw new TransactionValidationException("Source and destination accounts must be different.");
+        }
+
+        List<Account> lockedAccounts = accountRepository.findAllByIdForUpdate(
+                List.of(sourceAccountId, destinationAccountId));
+        Map<Long, Account> accountsById = lockedAccounts.stream()
+                .collect(Collectors.toMap(Account::getId, Function.identity()));
+        Account sourceAccount = accountsById.get(sourceAccountId);
+        if (sourceAccount == null) {
+            throw new AccountNotFoundException(sourceAccountId);
+        }
+        Account destinationAccount = accountsById.get(destinationAccountId);
+        if (destinationAccount == null) {
+            throw new AccountNotFoundException(destinationAccountId);
+        }
+
+        if (sourceAccount.getStatus() != AccountStatus.ACTIVE
+                || destinationAccount.getStatus() != AccountStatus.ACTIVE) {
+            throw new TransactionConflictException("A transfer requires active source and destination accounts.");
+        }
+        if (sourceAccount.getBalance().compareTo(normalizedAmount) < 0) {
+            throw new TransactionConflictException("Insufficient funds for transfer.");
+        }
+
+        BigDecimal destinationBalance = destinationAccount.getBalance().add(normalizedAmount);
+        if (destinationBalance.compareTo(MAX_AMOUNT) > 0) {
+            throw new TransactionConflictException(
+                    "Transfer would exceed NUMERIC(19,2) destination balance precision.");
+        }
+
+        LedgerAccount sourceLedger = ledgerAccountRepository.findByAccountId(sourceAccountId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Customer ledger account is missing for account " + sourceAccountId));
+        LedgerAccount destinationLedger = ledgerAccountRepository.findByAccountId(destinationAccountId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Customer ledger account is missing for account " + destinationAccountId));
+
+        Instant timestamp = currentTimestamp();
+        sourceAccount.setBalance(sourceAccount.getBalance().subtract(normalizedAmount));
+        sourceAccount.setUpdatedAt(timestamp);
+        destinationAccount.setBalance(destinationBalance);
+        destinationAccount.setUpdatedAt(timestamp);
+
+        FinancialTransaction transaction = new FinancialTransaction();
+        transaction.setType(TransactionType.TRANSFER);
+        transaction.setAmount(normalizedAmount);
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setIdempotencyKey("TRANSFER-INTERNAL-" + sourceAccountId + "-" + UUID.randomUUID());
+        transaction.setRequestFingerprint(
+                "TRANSFER:" + sourceAccountId + ":" + destinationAccountId + ":" + normalizedAmount);
+        transaction.setCreatedAt(timestamp);
+        FinancialTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
+
+        LedgerEntry sourceDebit = ledgerEntry(savedTransaction, sourceLedger,
+                normalizedAmount, LedgerEntryDirection.DEBIT);
+        LedgerEntry destinationCredit = ledgerEntry(savedTransaction, destinationLedger,
+                normalizedAmount, LedgerEntryDirection.CREDIT);
+        ledgerEntryRepository.saveAllAndFlush(List.of(sourceDebit, destinationCredit));
+
+        accountRepository.saveAllAndFlush(List.of(sourceAccount, destinationAccount));
         verifyBalanced(savedTransaction);
         return new FinancialTransactionResponse(savedTransaction);
     }
