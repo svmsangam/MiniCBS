@@ -7,6 +7,7 @@ import com.minicbs.minicbs.account.entity.LedgerAccountType;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
 import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.transaction.dto.FinancialTransactionHistoryResponse;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
 import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
 import com.minicbs.minicbs.transaction.entity.LedgerEntry;
@@ -14,20 +15,27 @@ import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
 import com.minicbs.minicbs.transaction.entity.TransactionStatus;
 import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionNotFoundException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
+import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository.TransactionAccountProjection;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,6 +50,7 @@ public class FinancialTransactionService {
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("99999999999999999.99");
     private static final String CLEARING_CODE = "CASH_CLEARING";
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+    private static final int MAX_HISTORY_PAGE_SIZE = 100;
     private static final String IDEMPOTENCY_KEY_CONSTRAINT =
             "uq_financial_transactions_idempotency_key";
     private static final String IDEMPOTENCY_MISMATCH_MESSAGE =
@@ -118,7 +127,7 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
-        return new FinancialTransactionResponse(savedTransaction);
+        return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
     }
 
     public FinancialTransactionResponse withdraw(String idempotencyKey, Long accountId, BigDecimal amount) {
@@ -164,7 +173,7 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
-        return new FinancialTransactionResponse(savedTransaction);
+        return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
     }
 
     public FinancialTransactionResponse transfer(String idempotencyKey, Long sourceAccountId,
@@ -241,7 +250,37 @@ public class FinancialTransactionService {
 
         accountRepository.saveAllAndFlush(List.of(sourceAccount, destinationAccount));
         verifyBalanced(savedTransaction);
-        return new FinancialTransactionResponse(savedTransaction);
+        return new FinancialTransactionResponse(savedTransaction,
+                List.of(sourceAccountId, destinationAccountId));
+    }
+
+    @Transactional(readOnly = true)
+    public FinancialTransactionResponse findById(Long transactionId) {
+        FinancialTransaction transaction = transactionRepository.findById(transactionId)
+                .orElseThrow(() -> new TransactionNotFoundException(transactionId));
+        return toResponse(transaction);
+    }
+
+    @Transactional(readOnly = true)
+    public FinancialTransactionHistoryResponse findAccountHistory(Long accountId, int page, int size) {
+        validateHistoryPagination(page, size);
+        if (!accountRepository.existsById(accountId)) {
+            throw new AccountNotFoundException(accountId);
+        }
+
+        Page<FinancialTransaction> transactionPage = transactionRepository.findAccountHistory(
+                accountId, PageRequest.of(page, size));
+        Map<Long, List<Long>> affectedAccountIdsByTransaction = loadAffectedAccountIds(
+                transactionPage.getContent());
+
+        List<FinancialTransactionResponse> content = transactionPage.getContent().stream()
+                .map(transaction -> new FinancialTransactionResponse(transaction,
+                        affectedAccountIdsByTransaction.getOrDefault(
+                                transaction.getId(), List.of())))
+                .toList();
+        return new FinancialTransactionHistoryResponse(content, transactionPage.getNumber(),
+                transactionPage.getSize(), transactionPage.getTotalElements(),
+                transactionPage.getTotalPages());
     }
 
     private FinancialTransactionResponse executeIdempotently(
@@ -275,7 +314,40 @@ public class FinancialTransactionService {
         if (!existing.getRequestFingerprint().equals(fingerprint)) {
             throw new TransactionConflictException(IDEMPOTENCY_MISMATCH_MESSAGE);
         }
-        return new FinancialTransactionResponse(existing);
+        return toResponse(existing);
+    }
+
+    private FinancialTransactionResponse toResponse(FinancialTransaction transaction) {
+        return new FinancialTransactionResponse(transaction,
+                transactionRepository.findAffectedAccountIds(transaction.getId()));
+    }
+
+    private Map<Long, List<Long>> loadAffectedAccountIds(List<FinancialTransaction> transactions) {
+        if (transactions.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> transactionIds = transactions.stream().map(FinancialTransaction::getId).toList();
+        Map<Long, List<Long>> affectedAccountIdsByTransaction = new HashMap<>();
+        for (TransactionAccountProjection projection : transactionRepository.findAffectedAccounts(
+                transactionIds)) {
+            affectedAccountIdsByTransaction
+                    .computeIfAbsent(projection.getTransactionId(), ignored -> new ArrayList<>())
+                    .add(projection.getAccountId());
+        }
+        return affectedAccountIdsByTransaction;
+    }
+
+    private void validateHistoryPagination(int page, int size) {
+        if (page < 0) {
+            throw new TransactionValidationException("History page must be zero or greater.");
+        }
+        if (size < 1) {
+            throw new TransactionValidationException("History page size must be at least 1.");
+        }
+        if (size > MAX_HISTORY_PAGE_SIZE) {
+            throw new TransactionValidationException(
+                    "History page size must not exceed " + MAX_HISTORY_PAGE_SIZE + ".");
+        }
     }
 
     private boolean isDuplicateIdempotencyKey(DataIntegrityViolationException exception) {

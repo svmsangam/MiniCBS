@@ -21,7 +21,7 @@
 ## 4. Idempotency and transaction history
 
 - [x] 4.1 Implement idempotency key storage, canonical request fingerprinting, and duplicate-key race resolution; verify identical retry returns the original result and mismatched reuse conflicts, including reuse across operation types, under sequential and concurrent tests; verify the database enforces global idempotency-key uniqueness.
-- [ ] 4.2 Add transaction detail and bounded account history queries/endpoints; verify returned fields, deterministic `created_at DESC, id DESC` ordering, default page size of 20, maximum page size of 100, rejection above the maximum, and unknown-resource responses.
+- [x] 4.2 Add transaction detail and bounded account history queries/endpoints; verify returned fields, deterministic `created_at DESC, id DESC` ordering, default page size of 20, maximum page size of 100, rejection above the maximum, and unknown-resource responses.
 
 ## 5. Reversal and integrated verification
 

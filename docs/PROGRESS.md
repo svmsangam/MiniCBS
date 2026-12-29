@@ -4,7 +4,7 @@
 
 - Project: Mini Core Banking System
 - Current Phase: Phase 3 — Financial Transaction Engine
-- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, and client idempotency are implemented and verified.
+- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, and transaction detail/history retrieval are implemented and verified.
 - Last Updated: 2026-12-29
 
 ## Phase Overview
@@ -13,7 +13,7 @@
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
 | Phase 2 | Customer and Account Management | Complete |
-| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, and idempotency complete; transaction history and reversal remain |
+| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, idempotency, and transaction detail/history complete; reversal remains |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,7 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, and client idempotency are implemented and verified.
+Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, and transaction detail/account history retrieval are implemented and verified.
 
 ### Ledger schema and account mappings
 - Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
@@ -162,6 +162,14 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
 - Duplicate-key insert races are resolved after the failed transaction rolls back by reading the winning transaction in a fresh `PROPAGATION_REQUIRES_NEW` read-only transaction; unrelated data integrity failures are rethrown unchanged.
 - Business validation failures raised before persistence, such as insufficient funds or suspended accounts, do not create an idempotency record because the schema stores only completed transactions.
 
+### Transaction detail and bounded account history
+- Added `GET /api/transactions/{id}` returning the persisted transaction detail with `id`, `type`, `amount`, `status`, `createdAt`, and `affectedAccountIds`; unknown transaction IDs return HTTP 404.
+- Added `GET /api/accounts/{id}/transactions?page=&size=` returning `content`, `page`, `size`, `totalElements`, and `totalPages`. The default page is 0 with size 20; size 100 is accepted, while negative pages, size below 1, or size above 100 return HTTP 400 before any history query executes.
+- Account history includes every transaction tied to the account through its ledger entries, so transfers appear in both the source and destination account histories. Missing accounts return HTTP 404.
+- Affected account identifiers are resolved from customer ledger-account mappings (excluding the clearing account), sorted ascending and deduplicated. `FinancialTransactionResponse` exposes these identifiers for detail reads, history items, and create/idempotent-retry responses.
+- Account history queries are ordered deterministically by `created_at DESC, id DESC` and use an `exists` predicate to avoid duplicate transaction rows for an account.
+- Added `TransactionNotFoundException` with centralized HTTP 404 mapping and centralized HTTP 400 handling for invalid path/query argument types.
+
 ### Verification evidence
 - Task 2.1: 17 tests passed across the financial transaction service unit suite, PostgreSQL service integration suite and API exception-handler tests.
 - Task 2.2: combined 57 tests passed across transaction service, persistence, REST, account service and account REST suites.
@@ -197,17 +205,25 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
   - `FinancialTransactionServiceTest`: 22 passed, including key validation, canonical fingerprint storage, replay/conflict behavior, duplicate-key race resolution in a fresh read transaction, and rethrow of unrelated integrity failures.
   - Combined: 79 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
   - `git diff --check` passed with only Git line-ending notices for edited files.
+- Task 4.2 focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
+  - `ApiExceptionHandlerTest`: 4 passed, including HTTP 404 for unknown transactions and HTTP 400 for invalid argument types.
+  - `FinancialTransactionConcurrencyTest`: 4 passed, preserving existing concurrent withdrawal, transfer, and duplicate-key race coverage.
+  - `TransactionRestControllerTest`: 21 passed, including transaction detail fields and affected accounts, history across both transfer participants, deterministic `created_at DESC, id DESC` ordering, default page size 20, page/page-size navigation, size 100 acceptance, rejection of size 101/invalid page arguments, and unknown transaction/account HTTP 404 responses.
+  - `FinancialTransactionPersistenceTest`: 16 passed.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed.
+  - `FinancialTransactionServiceIntegrationTest`: 14 passed, including detail and account-history read coverage for deposit, withdrawal, and both transfer accounts.
+  - `FinancialTransactionServiceTest`: 28 passed, including detail lookup, unknown transaction/account rejection, pagination validation before queries, empty-page handling, and affected-account mapping for create/replay/detail/history responses.
+  - Combined: 94 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
 - A full `.\mvnw.cmd -q test` run was also attempted, but unrelated customer and account-page tests failed because the shared PostgreSQL database contained pre-existing seeded `Alex Morgan` accounts/customers. All transaction test classes passed; the seeded data was left untouched.
 - No full Maven `verify` result is claimed for this Phase 3 implementation stage.
 
 ### Remaining Phase 3 work
-- [ ] 4.2 Transaction detail and bounded account history endpoints (next task).
-- [ ] 5.1 Compensating transaction reversal and single-reversal enforcement.
+- [ ] 5.1 Compensating transaction reversal and single-reversal enforcement (next task).
 - [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL.
 - [ ] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Task 4.2 — Add transaction detail and bounded account history queries/endpoints; verify returned fields, deterministic `created_at DESC, id DESC` ordering, default page size of 20, maximum page size of 100, rejection above the maximum, and unknown-resource responses.
+- Task 5.1 — Implement compensating reversals with single-reversal enforcement and account balance validation; verify reversals succeed on ACTIVE and SUSPENDED accounts when balances permit, preserve original history, and reject repeated reversal or insufficient balance.
 
 ## Phase 4 — Banking Operations
 
@@ -234,8 +250,8 @@ Status: Not Started.
 ## Development Notes
 
 - Phase 1 foundation and Phase 2 customer/account management are complete.
-- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction tests, and client idempotency.
-- The next task is Task 4.2: add transaction detail and bounded account history queries/endpoints.
-- Transaction history and reversals remain outstanding Phase 3 work.
+- Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction tests, client idempotency, and transaction detail/account history retrieval.
+- The next task is Task 5.1: implement compensating transaction reversal with single-reversal enforcement and account balance validation.
+- Reversals remain outstanding Phase 3 work.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.

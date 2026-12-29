@@ -13,6 +13,8 @@ import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
 import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
+import com.minicbs.minicbs.transaction.entity.LedgerEntry;
+import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
 import com.minicbs.minicbs.transaction.entity.TransactionStatus;
 import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
@@ -34,6 +36,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -54,6 +57,7 @@ class TransactionRestControllerTest {
     private Customer customer;
     private Account account;
     private Account destinationAccount;
+    private LedgerAccount customerLedger;
     private final List<Long> createdTransactionIds = new ArrayList<>();
 
     @BeforeEach
@@ -78,11 +82,11 @@ class TransactionRestControllerTest {
         account.setUpdatedAt(now);
         account = accountRepository.saveAndFlush(account);
 
-        LedgerAccount customerLedger = new LedgerAccount();
+        customerLedger = new LedgerAccount();
         customerLedger.setAccount(account);
         customerLedger.setCode("CUSTOMER-" + account.getId());
         customerLedger.setAccountType(LedgerAccountType.CUSTOMER);
-        ledgerAccountRepository.saveAndFlush(customerLedger);
+        customerLedger = ledgerAccountRepository.saveAndFlush(customerLedger);
 
         destinationAccount = new Account();
         destinationAccount.setAccountNumber("ACC" + String.format("%012d", accountSequence + 1));
@@ -561,6 +565,172 @@ class TransactionRestControllerTest {
         assertEquals(new BigDecimal("100.00"), balanceOf(destinationAccount));
         assertEquals(transactionCountAfterDeposit, transactionRepository.count());
         assertEquals(ledgerEntryCountAfterDeposit, ledgerEntryRepository.count());
+    }
+
+    @Test
+    void transactionDetailReturnsRecordedFieldsAndAffectedAccounts() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "detail-rest-deposit",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        Long transferId = performTransaction("/api/transactions/transfers", "detail-rest-transfer",
+                "{\"sourceAccountId\":" + destinationAccount.getId()
+                        + ",\"destinationAccountId\":" + account.getId() + ",\"amount\":5.00}");
+        createdTransactionIds.addAll(List.of(depositId, transferId));
+
+        var depositResult = mockMvc.perform(get("/api/transactions/" + depositId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(depositId))
+                .andExpect(jsonPath("$.type").value("DEPOSIT"))
+                .andExpect(jsonPath("$.amount").value(25.50))
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.createdAt").exists())
+                .andExpect(jsonPath("$.affectedAccountIds[0]").value(account.getId()))
+                .andExpect(jsonPath("$.affectedAccountIds.length()").value(1))
+                .andReturn();
+        assertEquals(depositId, objectMapper.readTree(
+                depositResult.getResponse().getContentAsString()).get("id").asLong());
+
+        Long lowerAccountId = Math.min(account.getId(), destinationAccount.getId());
+        Long higherAccountId = Math.max(account.getId(), destinationAccount.getId());
+        mockMvc.perform(get("/api/transactions/" + transferId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("TRANSFER"))
+                .andExpect(jsonPath("$.affectedAccountIds[0]").value(lowerAccountId))
+                .andExpect(jsonPath("$.affectedAccountIds[1]").value(higherAccountId))
+                .andExpect(jsonPath("$.affectedAccountIds.length()").value(2));
+
+        mockMvc.perform(get("/api/transactions/999999999"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/transactions/not-a-number"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void accountHistoryIncludesTransfersFromBothSidesAndExcludesUnrelatedAccounts() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "history-rest-deposit",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        Long transferId = performTransaction("/api/transactions/transfers", "history-rest-transfer",
+                "{\"sourceAccountId\":" + account.getId() + ",\"destinationAccountId\":"
+                        + destinationAccount.getId() + ",\"amount\":10.00}");
+        createdTransactionIds.addAll(List.of(depositId, transferId));
+
+        var accountResult = mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andReturn();
+        JsonNode accountContent = objectMapper.readTree(
+                accountResult.getResponse().getContentAsString()).get("content");
+        assertEquals(List.of(transferId, depositId), contentIds(accountContent));
+
+        mockMvc.perform(get("/api/accounts/" + destinationAccount.getId() + "/transactions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(transferId))
+                .andExpect(jsonPath("$.content[0].type").value("TRANSFER"))
+                .andExpect(jsonPath("$.content[0].amount").value(10.00))
+                .andExpect(jsonPath("$.content[0].status").value("COMPLETED"))
+                .andExpect(jsonPath("$.content[0].createdAt").exists())
+                .andExpect(jsonPath("$.content[0].affectedAccountIds.length()").value(2));
+    }
+
+    @Test
+    void accountHistoryDefaultsToTwentyItemsAndRejectsOutOfBoundsPagination() throws Exception {
+        Instant sharedTimestamp = Instant.parse("2026-05-01T10:00:00Z");
+        List<Long> syntheticIds = new ArrayList<>();
+        for (int index = 0; index < 25; index++) {
+            syntheticIds.add(createHistoryTransaction(customerLedger, "history-default-" + index,
+                    TransactionType.DEPOSIT, new BigDecimal("1.00"), sharedTimestamp));
+        }
+
+        var defaultPage = mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(25))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(20))
+                .andReturn();
+        JsonNode defaultContent = objectMapper.readTree(
+                defaultPage.getResponse().getContentAsString()).get("content");
+        List<Long> expectedDefaultOrder = new ArrayList<>(syntheticIds.subList(5, 25));
+        java.util.Collections.reverse(expectedDefaultOrder);
+        assertEquals(expectedDefaultOrder, contentIds(defaultContent));
+        assertEquals(account.getId(), defaultContent.get(0).get("affectedAccountIds").get(0).asLong());
+
+        mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions")
+                        .param("page", "1").param("size", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(25))
+                .andExpect(jsonPath("$.content.length()").value(5))
+                .andExpect(jsonPath("$.content[0].id").value(syntheticIds.get(4)))
+                .andExpect(jsonPath("$.content[4].id").value(syntheticIds.get(0)));
+
+        mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions")
+                        .param("page", "0").param("size", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(100))
+                .andExpect(jsonPath("$.content.length()").value(25));
+
+        for (String query : List.of("size=101", "size=0", "page=-1", "page=abc", "size=abc")) {
+            mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions?" + query))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(get("/api/accounts/999999999/transactions"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void accountHistoryOrdersByCreatedAtDescendingBeforeIdDescending() throws Exception {
+        Instant newerTimestamp = Instant.parse("2026-06-01T10:00:00Z");
+        Instant olderTimestamp = newerTimestamp.minusSeconds(60);
+        Long newerId = createHistoryTransaction(customerLedger, "history-order-newer",
+                TransactionType.DEPOSIT, new BigDecimal("1.00"), newerTimestamp);
+        Long olderHigherId = createHistoryTransaction(customerLedger, "history-order-older-a",
+                TransactionType.DEPOSIT, new BigDecimal("1.00"), olderTimestamp);
+        Long olderHighestId = createHistoryTransaction(customerLedger, "history-order-older-b",
+                TransactionType.WITHDRAWAL, new BigDecimal("1.00"), olderTimestamp);
+
+        var result = mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.content.length()").value(3))
+                .andReturn();
+
+        JsonNode content = objectMapper.readTree(result.getResponse().getContentAsString()).get("content");
+        assertEquals(List.of(newerId, olderHighestId, olderHigherId), contentIds(content));
+    }
+
+    private Long createHistoryTransaction(LedgerAccount ledgerAccount, String idempotencyKey,
+                                          TransactionType type, BigDecimal amount, Instant createdAt) {
+        FinancialTransaction transaction = new FinancialTransaction();
+        transaction.setType(type);
+        transaction.setAmount(amount.setScale(2));
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setIdempotencyKey(idempotencyKey);
+        transaction.setRequestFingerprint(type.name() + ":SYNTHETIC:" + idempotencyKey);
+        transaction.setCreatedAt(createdAt);
+        FinancialTransaction saved = transactionRepository.saveAndFlush(transaction);
+
+        LedgerEntry entry = new LedgerEntry();
+        entry.setTransaction(saved);
+        entry.setLedgerAccount(ledgerAccount);
+        entry.setAmount(amount.setScale(2));
+        entry.setDirection(LedgerEntryDirection.CREDIT);
+        ledgerEntryRepository.saveAndFlush(entry);
+        createdTransactionIds.add(saved.getId());
+        return saved.getId();
+    }
+
+    private List<Long> contentIds(JsonNode content) {
+        List<Long> ids = new ArrayList<>();
+        content.forEach(item -> ids.add(item.get("id").asLong()));
+        return ids;
     }
 
     private Long performTransaction(String path, String idempotencyKey, String body) throws Exception {

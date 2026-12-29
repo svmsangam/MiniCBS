@@ -11,6 +11,7 @@ import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.transaction.dto.FinancialTransactionHistoryResponse;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
 import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
 import com.minicbs.minicbs.transaction.entity.LedgerEntry;
@@ -18,6 +19,7 @@ import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
 import com.minicbs.minicbs.transaction.entity.TransactionStatus;
 import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionNotFoundException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
@@ -431,6 +433,57 @@ class FinancialTransactionServiceIntegrationTest {
         assertEquals(ledgerEntryCountAfterDeposit, ledgerEntryRepository.count());
         assertEquals(deposit.getId(),
                 transactionRepository.findByIdempotencyKey("shared-integration-key").orElseThrow().getId());
+    }
+
+    @Test
+    void transactionDetailAndAccountHistoryExposeAffectedAccountsAndFilterByAccount() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "detail-history-deposit", account.getId(), new BigDecimal("10.00"));
+        FinancialTransactionResponse withdrawal = transactionService.withdraw(
+                "detail-history-withdrawal", account.getId(), new BigDecimal("5.00"));
+        FinancialTransactionResponse transfer = transactionService.transfer(
+                "detail-history-transfer", destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.50"));
+        createdTransactionIds.addAll(List.of(deposit.getId(), withdrawal.getId(), transfer.getId()));
+
+        FinancialTransactionResponse detail = transactionService.findById(transfer.getId());
+        FinancialTransaction persisted = transactionRepository.findById(transfer.getId()).orElseThrow();
+        assertEquals(persisted.getId(), detail.getId());
+        assertEquals(TransactionType.TRANSFER, detail.getType());
+        assertEquals(new BigDecimal("25.50"), detail.getAmount());
+        assertEquals(TransactionStatus.COMPLETED, detail.getStatus());
+        assertEquals(persisted.getCreatedAt(), detail.getCreatedAt());
+        Long lowerAccountId = Math.min(account.getId(), destinationAccount.getId());
+        Long higherAccountId = Math.max(account.getId(), destinationAccount.getId());
+        assertEquals(List.of(lowerAccountId, higherAccountId), detail.getAffectedAccountIds());
+
+        FinancialTransactionHistoryResponse accountHistory =
+                transactionService.findAccountHistory(account.getId(), 0, 20);
+        assertEquals(3, accountHistory.getContent().size());
+        assertEquals(3L, accountHistory.getTotalElements());
+        FinancialTransactionResponse depositEntry = accountHistory.getContent().stream()
+                .filter(entry -> entry.getId().equals(deposit.getId()))
+                .findFirst().orElseThrow();
+        assertEquals(List.of(account.getId()), depositEntry.getAffectedAccountIds());
+        FinancialTransactionResponse withdrawalEntry = accountHistory.getContent().stream()
+                .filter(entry -> entry.getId().equals(withdrawal.getId()))
+                .findFirst().orElseThrow();
+        assertEquals(List.of(account.getId()), withdrawalEntry.getAffectedAccountIds());
+        FinancialTransactionResponse transferEntry = accountHistory.getContent().stream()
+                .filter(entry -> entry.getId().equals(transfer.getId()))
+                .findFirst().orElseThrow();
+        assertEquals(List.of(lowerAccountId, higherAccountId), transferEntry.getAffectedAccountIds());
+
+        FinancialTransactionHistoryResponse destinationHistory =
+                transactionService.findAccountHistory(destinationAccount.getId(), 0, 20);
+        assertEquals(1, destinationHistory.getContent().size());
+        assertEquals(1L, destinationHistory.getTotalElements());
+        assertEquals(transfer.getId(), destinationHistory.getContent().get(0).getId());
+        assertEquals(List.of(lowerAccountId, higherAccountId),
+                destinationHistory.getContent().get(0).getAffectedAccountIds());
+
+        assertThrows(TransactionNotFoundException.class,
+                () -> transactionService.findById(999999999L));
     }
 
     private void assertDepositPosting(Long transactionId) {

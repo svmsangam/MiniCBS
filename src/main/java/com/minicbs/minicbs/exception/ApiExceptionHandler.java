@@ -9,11 +9,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.exception.CustomerVersionConflictException;
 import com.minicbs.minicbs.account.exception.AccountConflictException;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionNotFoundException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 
 @RestControllerAdvice
@@ -52,6 +54,17 @@ public class ApiExceptionHandler {
     @ExceptionHandler(TransactionValidationException.class)
     public ProblemDetail handleTransactionValidation(TransactionValidationException exception) {
         return problem(HttpStatus.BAD_REQUEST, "Invalid transaction", exception.getMessage());
+    }
+
+    @ExceptionHandler(TransactionNotFoundException.class)
+    public ProblemDetail handleTransactionNotFound(TransactionNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Transaction not found", exception.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ProblemDetail handleArgumentTypeMismatch(MethodArgumentTypeMismatchException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Invalid request",
+                "Request parameter or path value is invalid.");
     }
 
     @ExceptionHandler(TransactionConflictException.class)

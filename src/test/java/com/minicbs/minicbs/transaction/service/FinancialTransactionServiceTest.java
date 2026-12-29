@@ -7,6 +7,7 @@ import com.minicbs.minicbs.account.entity.LedgerAccountType;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
 import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.transaction.dto.FinancialTransactionHistoryResponse;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
 import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
 import com.minicbs.minicbs.transaction.entity.LedgerEntry;
@@ -14,8 +15,10 @@ import com.minicbs.minicbs.transaction.entity.LedgerEntryDirection;
 import com.minicbs.minicbs.transaction.entity.TransactionStatus;
 import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.exception.TransactionConflictException;
+import com.minicbs.minicbs.transaction.exception.TransactionNotFoundException;
 import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
+import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository.TransactionAccountProjection;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +26,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -87,6 +92,7 @@ class FinancialTransactionServiceTest {
             assertEquals(801L, response.getId());
             assertEquals(TransactionType.DEPOSIT, response.getType());
             assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+            assertEquals(List.of(51L), response.getAffectedAccountIds());
         }
     }
 
@@ -125,6 +131,9 @@ class FinancialTransactionServiceTest {
         when(transactionRepository.findByIdempotencyKey("deposit-retry")).thenReturn(Optional.of(deposit));
         when(transactionRepository.findByIdempotencyKey("withdraw-retry")).thenReturn(Optional.of(withdrawal));
         when(transactionRepository.findByIdempotencyKey("transfer-retry")).thenReturn(Optional.of(transfer));
+        when(transactionRepository.findAffectedAccountIds(901L)).thenReturn(List.of(51L));
+        when(transactionRepository.findAffectedAccountIds(902L)).thenReturn(List.of(51L));
+        when(transactionRepository.findAffectedAccountIds(903L)).thenReturn(List.of(52L, 51L));
 
         FinancialTransactionResponse depositResponse =
                 service.deposit("deposit-retry", 51L, new BigDecimal("25.5"));
@@ -135,10 +144,13 @@ class FinancialTransactionServiceTest {
 
         assertEquals(901L, depositResponse.getId());
         assertEquals(TransactionType.DEPOSIT, depositResponse.getType());
+        assertEquals(List.of(51L), depositResponse.getAffectedAccountIds());
         assertEquals(902L, withdrawalResponse.getId());
         assertEquals(TransactionType.WITHDRAWAL, withdrawalResponse.getType());
+        assertEquals(List.of(51L), withdrawalResponse.getAffectedAccountIds());
         assertEquals(903L, transferResponse.getId());
         assertEquals(TransactionType.TRANSFER, transferResponse.getType());
+        assertEquals(List.of(51L, 52L), transferResponse.getAffectedAccountIds());
         verifyNoInteractions(accountRepository, ledgerAccountRepository, ledgerEntryRepository);
         verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
     }
@@ -310,6 +322,7 @@ class FinancialTransactionServiceTest {
         assertEquals(TransactionType.TRANSFER, response.getType());
         assertEquals(TransactionStatus.COMPLETED, response.getStatus());
         assertEquals(new BigDecimal("25.50"), response.getAmount());
+        assertEquals(List.of(51L, 52L), response.getAffectedAccountIds());
 
         ArgumentCaptor<FinancialTransaction> transactionCaptor = ArgumentCaptor.forClass(FinancialTransaction.class);
         verify(transactionRepository).saveAndFlush(transactionCaptor.capture());
@@ -484,6 +497,102 @@ class FinancialTransactionServiceTest {
     }
 
     @Test
+    void findByIdReturnsRecordedFieldsAndAffectedAccountIds() {
+        FinancialTransaction transaction = existingTransaction(910L, TransactionType.TRANSFER,
+                new BigDecimal("25.50"), "detail-key", "TRANSFER:52:51:25.50");
+        when(transactionRepository.findById(910L)).thenReturn(Optional.of(transaction));
+        when(transactionRepository.findAffectedAccountIds(910L)).thenReturn(List.of(52L, 51L));
+
+        FinancialTransactionResponse response = service.findById(910L);
+
+        assertEquals(910L, response.getId());
+        assertEquals(TransactionType.TRANSFER, response.getType());
+        assertEquals(new BigDecimal("25.50"), response.getAmount());
+        assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+        assertEquals(NOW, response.getCreatedAt());
+        assertEquals(List.of(51L, 52L), response.getAffectedAccountIds());
+        verify(transactionRepository).findById(910L);
+        verify(transactionRepository).findAffectedAccountIds(910L);
+    }
+
+    @Test
+    void findByIdRejectsUnknownTransaction() {
+        when(transactionRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThrows(TransactionNotFoundException.class, () -> service.findById(999L));
+
+        verify(transactionRepository, never()).findAffectedAccountIds(any());
+    }
+
+    @Test
+    void findAccountHistoryReturnsBoundedPageWithAffectedAccountIds() {
+        FinancialTransaction newer = existingTransaction(902L, TransactionType.TRANSFER,
+                new BigDecimal("25.50"), "history-newer", "TRANSFER:52:51:25.50");
+        FinancialTransaction older = existingTransaction(901L, TransactionType.DEPOSIT,
+                new BigDecimal("10.00"), "history-older", "DEPOSIT:51:10.00");
+        PageRequest pageRequest = PageRequest.of(1, 100);
+        when(accountRepository.existsById(51L)).thenReturn(true);
+        when(transactionRepository.findAccountHistory(51L, pageRequest))
+                .thenReturn(new PageImpl<>(List.of(newer, older), pageRequest, 205));
+        when(transactionRepository.findAffectedAccounts(List.of(902L, 901L)))
+                .thenReturn(List.of(projection(902L, 52L), projection(902L, 51L),
+                        projection(901L, 51L)));
+
+        FinancialTransactionHistoryResponse response =
+                service.findAccountHistory(51L, 1, 100);
+
+        assertEquals(1, response.getPage());
+        assertEquals(100, response.getSize());
+        assertEquals(205L, response.getTotalElements());
+        assertEquals(3, response.getTotalPages());
+        assertEquals(2, response.getContent().size());
+        assertEquals(902L, response.getContent().get(0).getId());
+        assertEquals(List.of(51L, 52L), response.getContent().get(0).getAffectedAccountIds());
+        assertEquals(901L, response.getContent().get(1).getId());
+        assertEquals(List.of(51L), response.getContent().get(1).getAffectedAccountIds());
+        verify(transactionRepository).findAccountHistory(51L, pageRequest);
+        verify(transactionRepository).findAffectedAccounts(List.of(902L, 901L));
+    }
+
+    @Test
+    void findAccountHistoryRejectsInvalidPaginationBeforeQuerying() {
+        for (int[] invalid : new int[][] {{-1, 20}, {0, 0}, {0, 101}}) {
+            assertThrows(TransactionValidationException.class,
+                    () -> service.findAccountHistory(51L, invalid[0], invalid[1]));
+        }
+
+        verifyNoInteractions(accountRepository, transactionRepository);
+    }
+
+    @Test
+    void findAccountHistoryRejectsUnknownAccountBeforeQueryingTransactions() {
+        when(accountRepository.existsById(999L)).thenReturn(false);
+
+        assertThrows(AccountNotFoundException.class,
+                () -> service.findAccountHistory(999L, 0, 20));
+
+        verify(transactionRepository, never()).findAccountHistory(any(), any());
+        verify(transactionRepository, never()).findAffectedAccounts(any());
+    }
+
+    @Test
+    void findAccountHistoryForEmptyPageDoesNotRunAffectedAccountQuery() {
+        PageRequest pageRequest = PageRequest.of(0, 20);
+        when(accountRepository.existsById(51L)).thenReturn(true);
+        when(transactionRepository.findAccountHistory(51L, pageRequest))
+                .thenReturn(new PageImpl<>(List.of(), pageRequest, 0));
+
+        FinancialTransactionHistoryResponse response = service.findAccountHistory(51L, 0, 20);
+
+        assertEquals(List.of(), response.getContent());
+        assertEquals(0, response.getPage());
+        assertEquals(20, response.getSize());
+        assertEquals(0L, response.getTotalElements());
+        assertEquals(0, response.getTotalPages());
+        verify(transactionRepository, never()).findAffectedAccounts(any());
+    }
+
+    @Test
     void ledgerPostingFailureLeavesNoFinancialChanges() {
         Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
         LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
@@ -546,6 +655,20 @@ class FinancialTransactionServiceTest {
         transaction.setRequestFingerprint(fingerprint);
         transaction.setCreatedAt(NOW);
         return transaction;
+    }
+
+    private TransactionAccountProjection projection(Long transactionId, Long accountId) {
+        return new TransactionAccountProjection() {
+            @Override
+            public Long getTransactionId() {
+                return transactionId;
+            }
+
+            @Override
+            public Long getAccountId() {
+                return accountId;
+            }
+        };
     }
 
     private static final class NoOpTransactionManager extends AbstractPlatformTransactionManager {
