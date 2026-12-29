@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,7 +108,8 @@ class TransactionRestControllerTest {
 
     @AfterEach
     void removeTestRecords() {
-        for (Long transactionId : createdTransactionIds) {
+        for (Long transactionId : createdTransactionIds.stream()
+                .sorted(Comparator.reverseOrder()).toList()) {
             jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
             jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
         }
@@ -704,6 +706,144 @@ class TransactionRestControllerTest {
 
         JsonNode content = objectMapper.readTree(result.getResponse().getContentAsString()).get("content");
         assertEquals(List.of(newerId, olderHighestId, olderHigherId), contentIds(content));
+    }
+
+    @Test
+    void reversalEndpointReturnsCreatedCompensatingTransactionAndPreservesHistory() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "rest-reversal-deposit",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        createdTransactionIds.add(depositId);
+
+        var result = mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").isNumber())
+                .andExpect(jsonPath("$.type").value("REVERSAL"))
+                .andExpect(jsonPath("$.amount").value(25.50))
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.createdAt").exists())
+                .andExpect(jsonPath("$.affectedAccountIds[0]").value(account.getId()))
+                .andExpect(jsonPath("$.affectedAccountIds.length()").value(1))
+                .andReturn();
+
+        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        Long reversalId = body.get("id").asLong();
+        createdTransactionIds.add(reversalId);
+        assertEquals("/api/transactions/" + reversalId, result.getResponse().getHeader("Location"));
+        assertEquals(new BigDecimal("100.00"), balanceOf(account));
+
+        FinancialTransaction reversal = transactionRepository.findById(reversalId).orElseThrow();
+        assertEquals(TransactionType.REVERSAL, reversal.getType());
+        assertEquals(TransactionStatus.COMPLETED, reversal.getStatus());
+        assertEquals(new BigDecimal("25.50"), reversal.getAmount());
+        assertEquals(depositId, reversal.getReverses().getId());
+        assertEquals("REVERSAL:" + depositId, reversal.getIdempotencyKey());
+        assertEquals("REVERSAL:" + depositId, reversal.getRequestFingerprint());
+
+        assertDepositPosting(depositId);
+        assertLedgerEntry(reversalId, "CASH_CLEARING", "CREDIT", new BigDecimal("25.50"));
+        assertLedgerEntry(reversalId, "CUSTOMER-" + account.getId(), "DEBIT", new BigDecimal("25.50"));
+        assertEquals(2, ledgerEntryRepository.findAllByTransactionId(reversalId).size());
+
+        mockMvc.perform(get("/api/accounts/" + account.getId() + "/transactions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].id").value(reversalId))
+                .andExpect(jsonPath("$.content[0].type").value("REVERSAL"))
+                .andExpect(jsonPath("$.content[1].id").value(depositId))
+                .andExpect(jsonPath("$.content[1].type").value("DEPOSIT"));
+    }
+
+    @Test
+    void repeatedReversalReturnsConflictWithoutAdditionalChanges() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "rest-repeat-reversal-deposit",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        createdTransactionIds.add(depositId);
+        var firstResult = mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        Long reversalId = objectMapper.readTree(firstResult.getResponse().getContentAsString())
+                .get("id").asLong();
+        createdTransactionIds.add(reversalId);
+        long transactionCountAfterReversal = transactionRepository.count();
+        long ledgerEntryCountAfterReversal = ledgerEntryRepository.count();
+
+        mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isConflict());
+
+        assertEquals(new BigDecimal("100.00"), balanceOf(account));
+        assertEquals(transactionCountAfterReversal, transactionRepository.count());
+        assertEquals(ledgerEntryCountAfterReversal, ledgerEntryRepository.count());
+        assertDepositPosting(depositId);
+    }
+
+    @Test
+    void reversalEndpointSupportsSuspendedAccountsWhenBalanceIsSufficient() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "rest-suspended-reversal",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        createdTransactionIds.add(depositId);
+        Account suspendedAccount = accountRepository.findById(account.getId()).orElseThrow();
+        suspendedAccount.setStatus(AccountStatus.SUSPENDED);
+        accountRepository.saveAndFlush(suspendedAccount);
+
+        var result = mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.type").value("REVERSAL"))
+                .andExpect(jsonPath("$.amount").value(25.50))
+                .andReturn();
+
+        Long reversalId = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("id").asLong();
+        createdTransactionIds.add(reversalId);
+        assertEquals(new BigDecimal("100.00"), balanceOf(account));
+        assertEquals(AccountStatus.SUSPENDED,
+                accountRepository.findById(account.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void reversalEndpointRejectsInsufficientFundsWithoutChanges() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits", "rest-insufficient-reversal-deposit",
+                "{\"accountId\":" + account.getId() + ",\"amount\":50.00}");
+        Long withdrawalId = performTransaction("/api/transactions/withdrawals",
+                "rest-insufficient-reversal-withdrawal",
+                "{\"accountId\":" + account.getId() + ",\"amount\":120.00}");
+        createdTransactionIds.addAll(List.of(depositId, withdrawalId));
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isConflict());
+
+        assertEquals(new BigDecimal("30.00"), balanceOf(account));
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    @Test
+    void reversalEndpointRejectsUnknownTransactionAndInvalidIdentifier() throws Exception {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        mockMvc.perform(post("/api/transactions/999999999/reversals"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/transactions/not-a-number/reversals"))
+                .andExpect(status().isBadRequest());
+
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+    }
+
+    private void assertLedgerEntry(Long transactionId, String ledgerCode,
+                                   String direction, BigDecimal amount) {
+        assertEquals(direction, jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, ledgerCode));
+        assertEquals(amount, jdbcTemplate.queryForObject("""
+                SELECT le.amount FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, BigDecimal.class, transactionId, ledgerCode));
     }
 
     private Long createHistoryTransaction(LedgerAccount ledgerAccount, String idempotencyKey,

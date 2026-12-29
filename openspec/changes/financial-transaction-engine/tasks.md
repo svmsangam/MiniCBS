@@ -25,6 +25,6 @@
 
 ## 5. Reversal and integrated verification
 
-- [ ] 5.1 Implement compensating reversals with single-reversal enforcement and account balance validation; verify reversals succeed on ACTIVE and SUSPENDED accounts when balances permit, preserve original history, and reject repeated reversal or insufficient balance.
+- [x] 5.1 Implement compensating reversals with single-reversal enforcement and account balance validation; verify reversals succeed on ACTIVE and SUSPENDED accounts when balances permit, preserve original history, and reject repeated reversal or insufficient balance.
 - [ ] 5.2 Run the financial transaction suite and full Maven verification against PostgreSQL; verify Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing scenarios.
 - [ ] 5.3 Update `docs/PROGRESS.md` with implementation details, executed verification results, unresolved issues, and the next recommended task; verify it accurately reflects completed work.

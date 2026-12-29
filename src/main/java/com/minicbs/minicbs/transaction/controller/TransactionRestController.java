@@ -34,6 +34,13 @@ public class TransactionRestController {
         return transactionService.findById(id);
     }
 
+    @PostMapping("/{id}/reversals")
+    public ResponseEntity<FinancialTransactionResponse> reverse(@PathVariable Long id) {
+        FinancialTransactionResponse transaction = transactionService.reverse(id);
+        return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
+                .body(transaction);
+    }
+
     @PostMapping("/deposits")
     public ResponseEntity<FinancialTransactionResponse> deposit(
             @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,

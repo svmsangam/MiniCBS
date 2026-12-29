@@ -35,9 +35,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -107,7 +109,8 @@ class FinancialTransactionServiceIntegrationTest {
 
     @AfterEach
     void removeTestRecords() {
-        for (Long transactionId : createdTransactionIds) {
+        for (Long transactionId : createdTransactionIds.stream()
+                .sorted(Comparator.reverseOrder()).toList()) {
             jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
             jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
         }
@@ -484,6 +487,212 @@ class FinancialTransactionServiceIntegrationTest {
 
         assertThrows(TransactionNotFoundException.class,
                 () -> transactionService.findById(999999999L));
+    }
+
+    @Test
+    void depositReversalOnActiveAccountRestoresBalanceAndPreservesOriginalHistory() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "reversal-deposit-key", account.getId(), new BigDecimal("25.50"));
+        createdTransactionIds.add(deposit.getId());
+        FinancialTransaction originalBefore = transactionRepository.findById(deposit.getId()).orElseThrow();
+
+        FinancialTransactionResponse reversal = transactionService.reverse(deposit.getId());
+        createdTransactionIds.add(reversal.getId());
+
+        assertEquals(TransactionType.REVERSAL, reversal.getType());
+        assertEquals(new BigDecimal("25.50"), reversal.getAmount());
+        assertEquals(TransactionStatus.COMPLETED, reversal.getStatus());
+        assertEquals(List.of(account.getId()), reversal.getAffectedAccountIds());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+
+        FinancialTransaction persistedReversal = transactionRepository.findById(reversal.getId()).orElseThrow();
+        assertEquals(TransactionType.REVERSAL, persistedReversal.getType());
+        assertEquals(deposit.getId(), persistedReversal.getReverses().getId());
+        assertEquals("REVERSAL:" + deposit.getId(), persistedReversal.getIdempotencyKey());
+        assertEquals("REVERSAL:" + deposit.getId(), persistedReversal.getRequestFingerprint());
+
+        FinancialTransaction originalAfter = transactionRepository.findById(deposit.getId()).orElseThrow();
+        assertEquals(originalBefore.getType(), originalAfter.getType());
+        assertEquals(originalBefore.getAmount(), originalAfter.getAmount());
+        assertEquals(originalBefore.getStatus(), originalAfter.getStatus());
+        assertEquals(originalBefore.getCreatedAt(), originalAfter.getCreatedAt());
+        assertEquals(originalBefore.getIdempotencyKey(), originalAfter.getIdempotencyKey());
+        assertEquals(originalBefore.getRequestFingerprint(), originalAfter.getRequestFingerprint());
+        assertDepositPosting(deposit.getId());
+
+        List<LedgerEntry> reversalEntries = ledgerEntryRepository.findAllByTransactionId(reversal.getId());
+        assertEquals(2, reversalEntries.size());
+        assertEntry(reversal.getId(), "CASH_CLEARING", "CREDIT", new BigDecimal("25.50"));
+        assertEntry(reversal.getId(), "CUSTOMER-" + account.getId(), "DEBIT", new BigDecimal("25.50"));
+        assertBalanced(reversalEntries);
+
+        FinancialTransactionHistoryResponse history =
+                transactionService.findAccountHistory(account.getId(), 0, 20);
+        assertEquals(2L, history.getTotalElements());
+        assertEquals(reversal.getId(), history.getContent().get(0).getId());
+        assertEquals(deposit.getId(), history.getContent().get(1).getId());
+    }
+
+    @Test
+    void withdrawalReversalOnSuspendedAccountRestoresBalanceAndPreservesOriginalPosting() {
+        FinancialTransactionResponse withdrawal = transactionService.withdraw(
+                "reversal-withdrawal-key", account.getId(), new BigDecimal("25.50"));
+        createdTransactionIds.add(withdrawal.getId());
+        account = accountRepository.findById(account.getId()).orElseThrow();
+        account.setStatus(AccountStatus.SUSPENDED);
+        account = accountRepository.saveAndFlush(account);
+
+        FinancialTransactionResponse reversal = transactionService.reverse(withdrawal.getId());
+        createdTransactionIds.add(reversal.getId());
+
+        assertEquals(TransactionType.REVERSAL, reversal.getType());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(AccountStatus.SUSPENDED,
+                accountRepository.findById(account.getId()).orElseThrow().getStatus());
+        assertWithdrawalPosting(withdrawal.getId());
+
+        List<LedgerEntry> reversalEntries = ledgerEntryRepository.findAllByTransactionId(reversal.getId());
+        assertEquals(2, reversalEntries.size());
+        assertEntry(reversal.getId(), "CASH_CLEARING", "DEBIT", new BigDecimal("25.50"));
+        assertEntry(reversal.getId(), "CUSTOMER-" + account.getId(), "CREDIT", new BigDecimal("25.50"));
+        assertBalanced(reversalEntries);
+    }
+
+    @Test
+    void transferReversalOnSuspendedAccountsRestoresBothBalancesAndInvertsCustomerEntries() {
+        FinancialTransactionResponse transfer = transactionService.transfer(
+                "reversal-transfer-key", destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.50"));
+        createdTransactionIds.add(transfer.getId());
+        destinationAccount = accountRepository.findById(destinationAccount.getId()).orElseThrow();
+        destinationAccount.setStatus(AccountStatus.SUSPENDED);
+        destinationAccount = accountRepository.saveAndFlush(destinationAccount);
+        account = accountRepository.findById(account.getId()).orElseThrow();
+        account.setStatus(AccountStatus.SUSPENDED);
+        account = accountRepository.saveAndFlush(account);
+
+        FinancialTransactionResponse reversal = transactionService.reverse(transfer.getId());
+        createdTransactionIds.add(reversal.getId());
+
+        assertEquals(TransactionType.REVERSAL, reversal.getType());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
+        Long lowerAccountId = Math.min(account.getId(), destinationAccount.getId());
+        Long higherAccountId = Math.max(account.getId(), destinationAccount.getId());
+        assertEquals(List.of(lowerAccountId, higherAccountId), reversal.getAffectedAccountIds());
+        assertTransferPosting(transfer.getId(), destinationAccount.getId(), account.getId(),
+                new BigDecimal("25.50"));
+
+        List<LedgerEntry> reversalEntries = ledgerEntryRepository.findAllByTransactionId(reversal.getId());
+        assertEquals(2, reversalEntries.size());
+        assertEntry(reversal.getId(), "CUSTOMER-" + destinationAccount.getId(), "CREDIT",
+                new BigDecimal("25.50"));
+        assertEntry(reversal.getId(), "CUSTOMER-" + account.getId(), "DEBIT", new BigDecimal("25.50"));
+        assertBalanced(reversalEntries);
+    }
+
+    @Test
+    void depositReversalRejectsInsufficientFundsWithoutFinancialChanges() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "reversal-insufficient-deposit", account.getId(), new BigDecimal("50.00"));
+        FinancialTransactionResponse withdrawal = transactionService.withdraw(
+                "reversal-insufficient-withdrawal", account.getId(), new BigDecimal("120.00"));
+        createdTransactionIds.addAll(List.of(deposit.getId(), withdrawal.getId()));
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.reverse(deposit.getId()));
+
+        assertEquals(new BigDecimal("30.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+        assertFalse(transactionRepository.existsByReversesId(deposit.getId()));
+        assertDepositPosting(deposit.getId());
+    }
+
+    @Test
+    void transferReversalRejectsWhenOriginalRecipientHasInsufficientFunds() {
+        FinancialTransactionResponse transfer = transactionService.transfer(
+                "reversal-insufficient-transfer", account.getId(), destinationAccount.getId(),
+                new BigDecimal("25.50"));
+        FinancialTransactionResponse withdrawal = transactionService.withdraw(
+                "reversal-drain-recipient", destinationAccount.getId(), new BigDecimal("110.00"));
+        createdTransactionIds.addAll(List.of(transfer.getId(), withdrawal.getId()));
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.reverse(transfer.getId()));
+
+        assertEquals(new BigDecimal("74.50"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("15.50"),
+                accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+        assertFalse(transactionRepository.existsByReversesId(transfer.getId()));
+    }
+
+    @Test
+    void repeatedReversalReturnsConflictAndAppliesEffectsOnce() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "repeated-reversal-deposit", account.getId(), new BigDecimal("25.50"));
+        FinancialTransactionResponse reversal = transactionService.reverse(deposit.getId());
+        createdTransactionIds.addAll(List.of(deposit.getId(), reversal.getId()));
+        long transactionCountAfterReversal = transactionRepository.count();
+        long ledgerEntryCountAfterReversal = ledgerEntryRepository.count();
+
+        assertThrows(TransactionConflictException.class,
+                () -> transactionService.reverse(deposit.getId()));
+
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+        assertEquals(transactionCountAfterReversal, transactionRepository.count());
+        assertEquals(ledgerEntryCountAfterReversal, ledgerEntryRepository.count());
+        assertEquals(1L, countReversalsFor(deposit.getId()));
+        assertDepositPosting(deposit.getId());
+    }
+
+    @Test
+    void reversalRejectsUnknownTransactionWithoutFinancialChanges() {
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+
+        assertThrows(TransactionNotFoundException.class,
+                () -> transactionService.reverse(999999999L));
+
+        assertEquals(transactionCountBefore, transactionRepository.count());
+        assertEquals(ledgerEntryCountBefore, ledgerEntryRepository.count());
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(account.getId()).orElseThrow().getBalance());
+    }
+
+    private long countReversalsFor(Long transactionId) {
+        Long count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM financial_transactions WHERE reverses_transaction_id = ?
+                """, Long.class, transactionId);
+        return count == null ? 0 : count;
+    }
+
+    private void assertEntry(Long transactionId, String ledgerCode, String direction, BigDecimal amount) {
+        String actualDirection = jdbcTemplate.queryForObject("""
+                SELECT le.direction FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, String.class, transactionId, ledgerCode);
+        BigDecimal actualAmount = jdbcTemplate.queryForObject("""
+                SELECT le.amount FROM ledger_entries le
+                JOIN ledger_accounts la ON la.id = le.ledger_account_id
+                WHERE le.transaction_id = ? AND la.code = ?
+                """, BigDecimal.class, transactionId, ledgerCode);
+        assertEquals(direction, actualDirection);
+        assertEquals(amount, actualAmount);
     }
 
     private void assertDepositPosting(Long transactionId) {

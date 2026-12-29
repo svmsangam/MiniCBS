@@ -593,6 +593,242 @@ class FinancialTransactionServiceTest {
     }
 
     @Test
+    void reversalOfDepositOnActiveAccountRestoresBalanceAndPostsOppositeEntries() {
+        Account account = account(51L, AccountStatus.ACTIVE, new BigDecimal("75.50"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(910L, TransactionType.DEPOSIT,
+                new BigDecimal("25.50"), "deposit-key", "DEPOSIT:51:25.50");
+        List<LedgerEntry> originalEntries = List.of(
+                ledgerEntry(original, clearing, "25.50", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, customer, "25.50", LedgerEntryDirection.CREDIT));
+        when(transactionRepository.findById(910L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(910L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(910L)).thenReturn(originalEntries);
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 950L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(950L)).thenReturn(balancedEntries(25.50));
+
+        FinancialTransactionResponse response = service.reverse(910L);
+
+        assertEquals(new BigDecimal("50.00"), account.getBalance());
+        assertEquals(950L, response.getId());
+        assertEquals(TransactionType.REVERSAL, response.getType());
+        assertEquals(new BigDecimal("25.50"), response.getAmount());
+        assertEquals(TransactionStatus.COMPLETED, response.getStatus());
+        assertEquals(NOW, response.getCreatedAt());
+        assertEquals(List.of(51L), response.getAffectedAccountIds());
+
+        ArgumentCaptor<FinancialTransaction> transactionCaptor = ArgumentCaptor.forClass(FinancialTransaction.class);
+        verify(transactionRepository).saveAndFlush(transactionCaptor.capture());
+        FinancialTransaction savedReversal = transactionCaptor.getValue();
+        assertEquals(TransactionType.REVERSAL, savedReversal.getType());
+        assertEquals("REVERSAL:910", savedReversal.getIdempotencyKey());
+        assertEquals("REVERSAL:910", savedReversal.getRequestFingerprint());
+        assertEquals(original, savedReversal.getReverses());
+
+        ArgumentCaptor<List<LedgerEntry>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerEntryRepository).saveAllAndFlush(ledgerCaptor.capture());
+        List<LedgerEntry> reversalEntries = ledgerCaptor.getValue();
+        assertEquals(2, reversalEntries.size());
+        assertEquals(LedgerEntryDirection.CREDIT, directionFor(reversalEntries, clearing));
+        assertEquals(LedgerEntryDirection.DEBIT, directionFor(reversalEntries, customer));
+        assertEquals(new BigDecimal("25.50"), reversalEntries.get(0).getAmount());
+        verify(accountRepository).saveAllAndFlush(List.of(account));
+        verify(transactionRepository, times(2)).existsByReversesId(910L);
+    }
+
+    @Test
+    void reversalOfWithdrawalOnSuspendedAccountCreditsBalanceAndPostsOppositeEntries() {
+        Account account = account(51L, AccountStatus.SUSPENDED, new BigDecimal("74.50"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(911L, TransactionType.WITHDRAWAL,
+                new BigDecimal("25.50"), "withdrawal-key", "WITHDRAWAL:51:25.50");
+        List<LedgerEntry> originalEntries = List.of(
+                ledgerEntry(original, customer, "25.50", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, clearing, "25.50", LedgerEntryDirection.CREDIT));
+        when(transactionRepository.findById(911L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(911L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(911L)).thenReturn(originalEntries);
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 951L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(951L)).thenReturn(balancedEntries(25.50));
+
+        FinancialTransactionResponse response = service.reverse(911L);
+
+        assertEquals(new BigDecimal("100.00"), account.getBalance());
+        assertEquals(AccountStatus.SUSPENDED, account.getStatus());
+        assertEquals(TransactionType.REVERSAL, response.getType());
+        assertEquals(List.of(51L), response.getAffectedAccountIds());
+        ArgumentCaptor<List<LedgerEntry>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerEntryRepository).saveAllAndFlush(ledgerCaptor.capture());
+        assertEquals(LedgerEntryDirection.CREDIT, directionFor(ledgerCaptor.getValue(), customer));
+        assertEquals(LedgerEntryDirection.DEBIT, directionFor(ledgerCaptor.getValue(), clearing));
+        verifyNoInteractions(ledgerAccountRepository);
+    }
+
+    @Test
+    void reversalOfTransferRestoresBothAccountsInStableLockOrder() {
+        Account account51 = account(51L, AccountStatus.ACTIVE, new BigDecimal("125.50"));
+        Account account52 = account(52L, AccountStatus.ACTIVE, new BigDecimal("74.50"));
+        LedgerAccount ledger51 = customerLedger(account51);
+        LedgerAccount ledger52 = customerLedger(account52);
+        FinancialTransaction original = existingTransaction(912L, TransactionType.TRANSFER,
+                new BigDecimal("25.50"), "transfer-key", "TRANSFER:52:51:25.50");
+        List<LedgerEntry> originalEntries = List.of(
+                ledgerEntry(original, ledger52, "25.50", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, ledger51, "25.50", LedgerEntryDirection.CREDIT));
+        when(transactionRepository.findById(912L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(912L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(912L)).thenReturn(originalEntries);
+        when(accountRepository.findAllByIdForUpdate(List.of(51L, 52L))).thenReturn(List.of(account51, account52));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class))).thenAnswer(invocation -> {
+            FinancialTransaction saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 952L);
+            return saved;
+        });
+        when(ledgerEntryRepository.saveAllAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ledgerEntryRepository.findAllByTransactionId(952L)).thenReturn(balancedEntries(25.50));
+
+        FinancialTransactionResponse response = service.reverse(912L);
+
+        assertEquals(new BigDecimal("100.00"), account51.getBalance());
+        assertEquals(new BigDecimal("100.00"), account52.getBalance());
+        assertEquals(List.of(51L, 52L), response.getAffectedAccountIds());
+        verify(accountRepository).findAllByIdForUpdate(List.of(51L, 52L));
+        verify(accountRepository).saveAllAndFlush(List.of(account51, account52));
+        ArgumentCaptor<List<LedgerEntry>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerEntryRepository).saveAllAndFlush(ledgerCaptor.capture());
+        assertEquals(LedgerEntryDirection.DEBIT, directionFor(ledgerCaptor.getValue(), ledger51));
+        assertEquals(LedgerEntryDirection.CREDIT, directionFor(ledgerCaptor.getValue(), ledger52));
+    }
+
+    @Test
+    void reversalRejectsUnknownTransactionBeforeLedgerOrAccountAccess() {
+        when(transactionRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThrows(TransactionNotFoundException.class, () -> service.reverse(999L));
+
+        verify(transactionRepository, never()).existsByReversesId(any());
+        verifyNoInteractions(accountRepository, ledgerEntryRepository);
+    }
+
+    @Test
+    void reversalRejectsAlreadyReversedTransactionWithoutWrites() {
+        FinancialTransaction original = existingTransaction(913L, TransactionType.DEPOSIT,
+                new BigDecimal("25.50"), "reversed-key", "DEPOSIT:51:25.50");
+        when(transactionRepository.findById(913L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(913L)).thenReturn(true);
+
+        assertThrows(TransactionConflictException.class, () -> service.reverse(913L));
+
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verifyNoInteractions(accountRepository, ledgerEntryRepository);
+    }
+
+    @Test
+    void reversalRechecksAlreadyReversedStateAfterAcquiringAccountLocks() {
+        Account account = account(51L, AccountStatus.ACTIVE, new BigDecimal("125.00"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(914L, TransactionType.DEPOSIT,
+                new BigDecimal("25.00"), "race-reversal-key", "DEPOSIT:51:25.00");
+        when(transactionRepository.findById(914L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(914L)).thenReturn(false, true);
+        when(ledgerEntryRepository.findAllByTransactionId(914L)).thenReturn(List.of(
+                ledgerEntry(original, clearing, "25.00", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, customer, "25.00", LedgerEntryDirection.CREDIT)));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+
+        assertThrows(TransactionConflictException.class, () -> service.reverse(914L));
+
+        assertEquals(new BigDecimal("125.00"), account.getBalance());
+        verify(transactionRepository, times(2)).existsByReversesId(914L);
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void reversalRejectsInsufficientFundsBeforeAnyWrites() {
+        Account account = account(51L, AccountStatus.ACTIVE, new BigDecimal("10.00"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(915L, TransactionType.DEPOSIT,
+                new BigDecimal("25.50"), "insufficient-reversal-key", "DEPOSIT:51:25.50");
+        when(transactionRepository.findById(915L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(915L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(915L)).thenReturn(List.of(
+                ledgerEntry(original, clearing, "25.50", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, customer, "25.50", LedgerEntryDirection.CREDIT)));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+
+        assertThrows(TransactionConflictException.class, () -> service.reverse(915L));
+
+        assertEquals(new BigDecimal("10.00"), account.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void reversalRejectsBalanceOverflowBeforeAnyWrites() {
+        Account account = account(51L, AccountStatus.ACTIVE, new BigDecimal("99999999999999999.98"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(916L, TransactionType.WITHDRAWAL,
+                new BigDecimal("0.02"), "overflow-reversal-key", "WITHDRAWAL:51:0.02");
+        when(transactionRepository.findById(916L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(916L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(916L)).thenReturn(List.of(
+                ledgerEntry(original, customer, "0.02", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, clearing, "0.02", LedgerEntryDirection.CREDIT)));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+
+        assertThrows(TransactionConflictException.class, () -> service.reverse(916L));
+
+        assertEquals(new BigDecimal("99999999999999999.98"), account.getBalance());
+        verify(transactionRepository, never()).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void reversalUniqueConstraintRaceMapsToConflict() {
+        Account account = account(51L, AccountStatus.ACTIVE, new BigDecimal("125.00"));
+        LedgerAccount customer = customerLedger(account);
+        LedgerAccount clearing = ledgerAccount(null, LedgerAccountType.CASH_CLEARING);
+        FinancialTransaction original = existingTransaction(917L, TransactionType.DEPOSIT,
+                new BigDecimal("25.00"), "constraint-reversal-key", "DEPOSIT:51:25.00");
+        when(transactionRepository.findById(917L)).thenReturn(Optional.of(original));
+        when(transactionRepository.existsByReversesId(917L)).thenReturn(false);
+        when(ledgerEntryRepository.findAllByTransactionId(917L)).thenReturn(List.of(
+                ledgerEntry(original, clearing, "25.00", LedgerEntryDirection.DEBIT),
+                ledgerEntry(original, customer, "25.00", LedgerEntryDirection.CREDIT)));
+        when(accountRepository.findAllByIdForUpdate(List.of(51L))).thenReturn(List.of(account));
+        when(transactionRepository.saveAndFlush(any(FinancialTransaction.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException(
+                        "duplicate key value violates unique constraint \"uq_financial_transactions_reversal\""));
+
+        assertThrows(TransactionConflictException.class, () -> service.reverse(917L));
+
+        verify(transactionRepository).saveAndFlush(any(FinancialTransaction.class));
+        verify(ledgerEntryRepository, never()).saveAllAndFlush(any());
+        verify(accountRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
     void ledgerPostingFailureLeavesNoFinancialChanges() {
         Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
         LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);
@@ -631,6 +867,30 @@ class FinancialTransactionServiceTest {
         ledger.setAccountType(type);
         ledger.setCode(type == LedgerAccountType.CASH_CLEARING ? "CASH_CLEARING" : "CUSTOMER-" + accountId);
         return ledger;
+    }
+
+    private LedgerAccount customerLedger(Account account) {
+        LedgerAccount ledger = ledgerAccount(account.getId(), LedgerAccountType.CUSTOMER);
+        ledger.setAccount(account);
+        return ledger;
+    }
+
+    private LedgerEntry ledgerEntry(FinancialTransaction transaction, LedgerAccount ledgerAccount,
+                                    String amount, LedgerEntryDirection direction) {
+        LedgerEntry entry = new LedgerEntry();
+        entry.setTransaction(transaction);
+        entry.setLedgerAccount(ledgerAccount);
+        entry.setAmount(new BigDecimal(amount));
+        entry.setDirection(direction);
+        return entry;
+    }
+
+    private LedgerEntryDirection directionFor(List<LedgerEntry> entries, LedgerAccount ledgerAccount) {
+        return entries.stream()
+                .filter(entry -> entry.getLedgerAccount() == ledgerAccount)
+                .findFirst()
+                .orElseThrow()
+                .getDirection();
     }
 
     private List<LedgerEntry> balancedEntries(double amount) {

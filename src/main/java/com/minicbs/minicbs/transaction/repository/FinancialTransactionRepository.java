@@ -14,6 +14,8 @@ import java.util.Optional;
 public interface FinancialTransactionRepository extends JpaRepository<FinancialTransaction, Long> {
     Optional<FinancialTransaction> findByIdempotencyKey(String idempotencyKey);
 
+    boolean existsByReversesId(Long transactionId);
+
     @Query(
             value = """
                     select tx from FinancialTransaction tx

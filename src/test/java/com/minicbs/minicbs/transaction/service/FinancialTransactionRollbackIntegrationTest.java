@@ -10,6 +10,10 @@ import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
+import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
+import com.minicbs.minicbs.transaction.entity.TransactionStatus;
+import com.minicbs.minicbs.transaction.entity.TransactionType;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -22,8 +26,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Comparator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -104,7 +110,7 @@ class FinancialTransactionRollbackIntegrationTest {
                 JOIN ledger_accounts la ON la.id = le.ledger_account_id
                 WHERE la.account_id = ?
                 """, Long.class, accountId);
-        for (Long transactionId : transactionIds) {
+        for (Long transactionId : transactionIds.stream().sorted(Comparator.reverseOrder()).toList()) {
             jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
             jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
         }
@@ -208,6 +214,89 @@ class FinancialTransactionRollbackIntegrationTest {
 
         assertUnchanged(baseline);
         assertClearingLedgerIntact();
+    }
+
+    @Test
+    void reversalRollsBackWhenTransactionPersistenceFails() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "rollback-reversal-deposit-tx", account.getId(), new BigDecimal("25.00"));
+        Baseline baseline = captureBaseline();
+        installReversalTransactionInsertTrigger(deposit.getId());
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> transactionService.reverse(deposit.getId()));
+
+        assertUnchanged(baseline);
+        assertOriginalDepositIntact(deposit.getId());
+        assertFalse(transactionRepository.existsByReversesId(deposit.getId()));
+        assertClearingLedgerIntact();
+    }
+
+    @Test
+    void reversalRollsBackWhenLedgerEntryPersistenceFailsAfterTransactionSave() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "rollback-reversal-deposit-ledger", account.getId(), new BigDecimal("25.00"));
+        Baseline baseline = captureBaseline();
+        installReversalLedgerEntryInsertTrigger(deposit.getId());
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> transactionService.reverse(deposit.getId()));
+
+        assertUnchanged(baseline);
+        assertOriginalDepositIntact(deposit.getId());
+        assertFalse(transactionRepository.existsByReversesId(deposit.getId()));
+        assertClearingLedgerIntact();
+    }
+
+    @Test
+    void reversalRollsBackWhenAccountBalancePersistenceFailsAfterLedgerWrites() {
+        FinancialTransactionResponse deposit = transactionService.deposit(
+                "rollback-reversal-deposit-account", account.getId(), new BigDecimal("25.00"));
+        Baseline baseline = captureBaseline();
+        installAccountUpdateTrigger();
+
+        assertThrows(DataIntegrityViolationException.class,
+                () -> transactionService.reverse(deposit.getId()));
+
+        assertUnchanged(baseline);
+        assertOriginalDepositIntact(deposit.getId());
+        assertFalse(transactionRepository.existsByReversesId(deposit.getId()));
+        assertClearingLedgerIntact();
+    }
+
+    private void installReversalTransactionInsertTrigger(Long originalTransactionId) {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_transaction_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "IF NEW.reverses_transaction_id = " + originalTransactionId + " THEN "
+                + "RAISE EXCEPTION 'forced reversal transaction insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_transaction_insert "
+                + "BEFORE INSERT ON financial_transactions "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_transaction_insert()");
+    }
+
+    private void installReversalLedgerEntryInsertTrigger(Long originalTransactionId) {
+        jdbcTemplate.execute("CREATE OR REPLACE FUNCTION minicbs_fail_ledger_entry_insert() "
+                + "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE customer_mapping_id BIGINT; reversed_id BIGINT; BEGIN "
+                + "SELECT id INTO customer_mapping_id FROM ledger_accounts WHERE account_id = "
+                + account.getId() + " LIMIT 1; "
+                + "SELECT reverses_transaction_id INTO reversed_id FROM financial_transactions "
+                + "WHERE id = NEW.transaction_id; "
+                + "IF reversed_id = " + originalTransactionId + " "
+                + "AND NEW.ledger_account_id = customer_mapping_id AND NEW.direction = 'DEBIT' THEN "
+                + "RAISE EXCEPTION 'forced reversal customer debit insert failure' USING ERRCODE='23514'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbcTemplate.execute("CREATE TRIGGER tr_fail_ledger_entry_insert "
+                + "BEFORE INSERT ON ledger_entries "
+                + "FOR EACH ROW EXECUTE FUNCTION minicbs_fail_ledger_entry_insert()");
+    }
+
+    private void assertOriginalDepositIntact(Long transactionId) {
+        FinancialTransaction original = transactionRepository.findById(transactionId).orElseThrow();
+        assertEquals(TransactionType.DEPOSIT, original.getType());
+        assertEquals(TransactionStatus.COMPLETED, original.getStatus());
+        assertEquals(new BigDecimal("25.00"), original.getAmount());
+        assertEquals(2, ledgerEntryRepository.findAllByTransactionId(transactionId).size());
     }
 
     private void installTransactionInsertTrigger() {

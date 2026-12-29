@@ -32,6 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -391,6 +392,92 @@ class FinancialTransactionConcurrencyTest {
         }
     }
 
+    @Test
+    void concurrentReversalsOfSameTransactionAllowOneSuccessAndRollbackOthers() throws Exception {
+        FinancialTransactionResponse original = transactionService.deposit(
+                "concurrent-reversal-source", account.getId(), new BigDecimal("25.00"));
+        Long originalId = original.getId();
+        Long accountId = account.getId();
+        long transactionCountBefore = transactionRepository.count();
+        long ledgerEntryCountBefore = ledgerEntryRepository.count();
+        AtomicInteger lockHolderPid = new AtomicInteger();
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        CountDownLatch attemptsStarted = new CountDownLatch(3);
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+
+        try {
+            Future<?> lockHolder = executor.submit(() -> inTransaction(() -> {
+                Integer backendPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                lockHolderPid.set(backendPid == null ? 0 : backendPid);
+                accountRepository.findByIdForUpdate(accountId).orElseThrow();
+                lockHeld.countDown();
+                await(releaseLock);
+                return null;
+            }));
+            assertTrue(lockHeld.await(5, TimeUnit.SECONDS), "Lock holder should acquire the account lock");
+            int blockerPid = lockHolderPid.get();
+            assertTrue(blockerPid > 0, "Lock holder PostgreSQL backend PID should be captured");
+
+            List<Future<OperationOutcome>> futures = IntStream.range(0, 3)
+                    .mapToObj(index -> executor.submit(() -> {
+                        attemptsStarted.countDown();
+                        return attempt(() -> transactionService.reverse(originalId));
+                    }))
+                    .toList();
+            assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All reversal attempts should start");
+            awaitAccountLockWaiters(3, blockerPid);
+
+            releaseLock.countDown();
+            lockHolder.get(5, TimeUnit.SECONDS);
+            List<OperationOutcome> outcomes = awaitOutcomes(futures);
+
+            List<FinancialTransactionResponse> successes = outcomes.stream()
+                    .filter(OperationOutcome::succeeded)
+                    .map(OperationOutcome::response)
+                    .toList();
+            assertEquals(1, successes.size());
+            assertEquals(2, outcomes.stream().filter(outcome -> outcome.conflict() != null).count());
+
+            FinancialTransactionResponse reversal = successes.get(0);
+            assertEquals(new BigDecimal("100.00"),
+                    accountRepository.findById(accountId).orElseThrow().getBalance());
+            assertEquals(transactionCountBefore + 1, transactionRepository.count());
+            assertEquals(ledgerEntryCountBefore + 2, ledgerEntryRepository.count());
+            assertEquals(1L, countReversalsFor(originalId));
+
+            FinancialTransaction persistedReversal =
+                    transactionRepository.findById(reversal.getId()).orElseThrow();
+            assertEquals(TransactionType.REVERSAL, persistedReversal.getType());
+            assertEquals(TransactionStatus.COMPLETED, persistedReversal.getStatus());
+            assertEquals(new BigDecimal("25.00"), persistedReversal.getAmount());
+            assertEquals(originalId, persistedReversal.getReverses().getId());
+            List<LedgerEntry> reversalEntries =
+                    ledgerEntryRepository.findAllByTransactionId(reversal.getId());
+            assertEquals(2, reversalEntries.size());
+            assertEntry(reversal.getId(), "CUSTOMER-" + accountId, "DEBIT", new BigDecimal("25.00"));
+            assertEntry(reversal.getId(), "CASH_CLEARING", "CREDIT", new BigDecimal("25.00"));
+            assertBalanced(reversalEntries);
+
+            List<LedgerEntry> originalEntries =
+                    ledgerEntryRepository.findAllByTransactionId(originalId);
+            assertEquals(2, originalEntries.size());
+            assertEntry(originalId, "CUSTOMER-" + accountId, "CREDIT", new BigDecimal("25.00"));
+            assertEntry(originalId, "CASH_CLEARING", "DEBIT", new BigDecimal("25.00"));
+            assertBalanced(originalEntries);
+        } finally {
+            releaseLock.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private long countReversalsFor(Long originalTransactionId) {
+        Long count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM financial_transactions WHERE reverses_transaction_id = ?
+                """, Long.class, originalTransactionId);
+        return count == null ? 0 : count;
+    }
+
     private long countTransactionsByIdempotencyKey(String idempotencyKey) {
         Long count = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM financial_transactions WHERE idempotency_key = ?
@@ -426,7 +513,7 @@ class FinancialTransactionConcurrencyTest {
                 JOIN ledger_accounts la ON la.id = le.ledger_account_id
                 WHERE la.account_id = ?
                 """, Long.class, testAccount.getId());
-        for (Long transactionId : transactionIds) {
+        for (Long transactionId : transactionIds.stream().sorted(Comparator.reverseOrder()).toList()) {
             jdbcTemplate.update("DELETE FROM ledger_entries WHERE transaction_id = ?", transactionId);
             jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", transactionId);
         }

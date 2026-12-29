@@ -53,6 +53,8 @@ public class FinancialTransactionService {
     private static final int MAX_HISTORY_PAGE_SIZE = 100;
     private static final String IDEMPOTENCY_KEY_CONSTRAINT =
             "uq_financial_transactions_idempotency_key";
+    private static final String REVERSAL_UNIQUE_CONSTRAINT =
+            "uq_financial_transactions_reversal";
     private static final String IDEMPOTENCY_MISMATCH_MESSAGE =
             "Idempotency key has already been used for a different request.";
 
@@ -254,6 +256,125 @@ public class FinancialTransactionService {
                 List.of(sourceAccountId, destinationAccountId));
     }
 
+    public FinancialTransactionResponse reverse(Long transactionId) {
+        try {
+            FinancialTransactionResponse response = transactionTemplate.execute(
+                    status -> reverseInternal(transactionId));
+            return Objects.requireNonNull(response, "Financial transaction reversal returned no response.");
+        } catch (DataIntegrityViolationException exception) {
+            if (isConstraintViolation(exception, REVERSAL_UNIQUE_CONSTRAINT)) {
+                throw new TransactionConflictException(alreadyReversedMessage(transactionId));
+            }
+            throw exception;
+        }
+    }
+
+    private FinancialTransactionResponse reverseInternal(Long transactionId) {
+        FinancialTransaction original = transactionRepository.findById(transactionId)
+                .orElseThrow(() -> new TransactionNotFoundException(transactionId));
+        if (original.getStatus() != TransactionStatus.COMPLETED) {
+            throw new TransactionConflictException("Only completed transactions can be reversed.");
+        }
+        if (transactionRepository.existsByReversesId(transactionId)) {
+            throw new TransactionConflictException(alreadyReversedMessage(transactionId));
+        }
+
+        List<LedgerEntry> originalEntries = ledgerEntryRepository.findAllByTransactionId(transactionId);
+        if (originalEntries.isEmpty()) {
+            throw new IllegalStateException(
+                    "Financial transaction " + transactionId + " has no ledger entries to reverse.");
+        }
+
+        Map<Long, BigDecimal> balanceDeltas = new HashMap<>();
+        for (LedgerEntry entry : originalEntries) {
+            LedgerAccount ledgerAccount = entry.getLedgerAccount();
+            Account account = ledgerAccount == null ? null : ledgerAccount.getAccount();
+            if (account == null) {
+                continue;
+            }
+            BigDecimal balanceDelta = entry.getDirection() == LedgerEntryDirection.DEBIT
+                    ? entry.getAmount()
+                    : entry.getAmount().negate();
+            balanceDeltas.merge(account.getId(), balanceDelta, BigDecimal::add);
+        }
+        if (balanceDeltas.isEmpty()) {
+            throw new IllegalStateException(
+                    "Financial transaction " + transactionId + " has no customer accounts to reverse.");
+        }
+
+        List<Long> affectedAccountIds = balanceDeltas.keySet().stream().sorted().toList();
+        List<Account> lockedAccounts = accountRepository.findAllByIdForUpdate(affectedAccountIds);
+        Map<Long, Account> accountsById = lockedAccounts.stream()
+                .collect(Collectors.toMap(Account::getId, Function.identity()));
+        for (Long accountId : affectedAccountIds) {
+            if (!accountsById.containsKey(accountId)) {
+                throw new AccountNotFoundException(accountId);
+            }
+        }
+
+        if (transactionRepository.existsByReversesId(transactionId)) {
+            throw new TransactionConflictException(alreadyReversedMessage(transactionId));
+        }
+
+        Map<Long, BigDecimal> resultingBalances = new HashMap<>();
+        for (Long accountId : affectedAccountIds) {
+            Account account = accountsById.get(accountId);
+            if (account.getStatus() != AccountStatus.ACTIVE
+                    && account.getStatus() != AccountStatus.SUSPENDED) {
+                throw new TransactionConflictException(
+                        "The account status does not permit a transaction reversal.");
+            }
+            BigDecimal resultingBalance = account.getBalance().add(balanceDeltas.get(accountId));
+            if (resultingBalance.signum() < 0) {
+                throw new TransactionConflictException(
+                        "Insufficient funds to reverse financial transaction " + transactionId + ".");
+            }
+            if (resultingBalance.compareTo(MAX_AMOUNT) > 0) {
+                throw new TransactionConflictException(
+                        "Reversal would exceed NUMERIC(19,2) balance precision.");
+            }
+            resultingBalances.put(accountId, resultingBalance);
+        }
+
+        Instant timestamp = currentTimestamp();
+        List<Account> updatedAccounts = new ArrayList<>(affectedAccountIds.size());
+        for (Long accountId : affectedAccountIds) {
+            Account account = accountsById.get(accountId);
+            account.setBalance(resultingBalances.get(accountId));
+            account.setUpdatedAt(timestamp);
+            updatedAccounts.add(account);
+        }
+
+        FinancialTransaction reversal = new FinancialTransaction();
+        reversal.setType(TransactionType.REVERSAL);
+        reversal.setAmount(original.getAmount());
+        reversal.setStatus(TransactionStatus.COMPLETED);
+        reversal.setIdempotencyKey("REVERSAL:" + transactionId);
+        reversal.setRequestFingerprint("REVERSAL:" + transactionId);
+        reversal.setReverses(original);
+        reversal.setCreatedAt(timestamp);
+        FinancialTransaction savedReversal = transactionRepository.saveAndFlush(reversal);
+
+        List<LedgerEntry> reversalEntries = originalEntries.stream()
+                .map(entry -> ledgerEntry(savedReversal, entry.getLedgerAccount(), entry.getAmount(),
+                        opposite(entry.getDirection())))
+                .toList();
+        ledgerEntryRepository.saveAllAndFlush(reversalEntries);
+        accountRepository.saveAllAndFlush(updatedAccounts);
+        verifyBalanced(savedReversal);
+        return new FinancialTransactionResponse(savedReversal, affectedAccountIds);
+    }
+
+    private String alreadyReversedMessage(Long transactionId) {
+        return "Financial transaction " + transactionId + " has already been reversed.";
+    }
+
+    private LedgerEntryDirection opposite(LedgerEntryDirection direction) {
+        return direction == LedgerEntryDirection.DEBIT
+                ? LedgerEntryDirection.CREDIT
+                : LedgerEntryDirection.DEBIT;
+    }
+
     @Transactional(readOnly = true)
     public FinancialTransactionResponse findById(Long transactionId) {
         FinancialTransaction transaction = transactionRepository.findById(transactionId)
@@ -351,14 +472,18 @@ public class FinancialTransactionService {
     }
 
     private boolean isDuplicateIdempotencyKey(DataIntegrityViolationException exception) {
+        return isConstraintViolation(exception, IDEMPOTENCY_KEY_CONSTRAINT);
+    }
+
+    private boolean isConstraintViolation(DataIntegrityViolationException exception, String constraintName) {
         Throwable cause = exception;
         while (cause != null) {
             if (cause instanceof ConstraintViolationException constraintViolation
-                    && IDEMPOTENCY_KEY_CONSTRAINT.equalsIgnoreCase(constraintViolation.getConstraintName())) {
+                    && constraintName.equalsIgnoreCase(constraintViolation.getConstraintName())) {
                 return true;
             }
             String message = cause.getMessage();
-            if (message != null && message.contains(IDEMPOTENCY_KEY_CONSTRAINT)) {
+            if (message != null && message.contains(constraintName)) {
                 return true;
             }
             cause = cause.getCause();
