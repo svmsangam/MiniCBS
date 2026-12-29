@@ -2,6 +2,7 @@ package com.minicbs.minicbs.transaction.controller;
 
 import com.minicbs.minicbs.transaction.dto.DepositRequest;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
+import com.minicbs.minicbs.transaction.dto.TransferRequest;
 import com.minicbs.minicbs.transaction.dto.WithdrawalRequest;
 import com.minicbs.minicbs.transaction.service.FinancialTransactionService;
 import jakarta.validation.Valid;
@@ -35,6 +36,14 @@ public class TransactionRestController {
     public ResponseEntity<FinancialTransactionResponse> withdraw(@Valid @RequestBody WithdrawalRequest request) {
         FinancialTransactionResponse transaction = transactionService.withdraw(
                 request.getAccountId(), request.getAmount());
+        return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
+                .body(transaction);
+    }
+
+    @PostMapping("/transfers")
+    public ResponseEntity<FinancialTransactionResponse> transfer(@Valid @RequestBody TransferRequest request) {
+        FinancialTransactionResponse transaction = transactionService.transfer(
+                request.getSourceAccountId(), request.getDestinationAccountId(), request.getAmount());
         return ResponseEntity.created(URI.create("/api/transactions/" + transaction.getId()))
                 .body(transaction);
     }
