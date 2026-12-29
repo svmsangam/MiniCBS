@@ -3,17 +3,17 @@
 ## Project Status
 
 - Project: Mini Core Banking System
-- Current Phase: Phase 2 — Customer and Account Management
-- Overall Status: Customer profile slice implemented and tested; OpenSpec verification and review are pending.
-- Last Updated: 2026-12-21
+- Current Phase: Phase 3 — Financial Transaction Engine
+- Overall Status: Phase 3 complete; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified. Full Maven `verify` passed 181/181 tests against isolated PostgreSQL database `minicbs_test` with successful WAR packaging and Spring Boot repackage; the existing `minicbs` database and seeded data were preserved. Developer review and OpenSpec archive remain pending approval; Phase 4 has not started.
+- Last Updated: 2026-12-29
 
 ## Phase Overview
 
 | Phase | Description | Status |
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
-| Phase 2 | Customer and Account Management | In Progress — customer profile slice implemented; account work not started |
-| Phase 3 | Financial Transaction Engine | Not Started |
+| Phase 2 | Customer and Account Management | Complete |
+| Phase 3 | Financial Transaction Engine | Complete — implementation, documentation, and verification tasks complete against PostgreSQL; OpenSpec archive pending developer approval |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,166 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: Not Started.
+Status: Complete. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal are implemented and verified. Full Maven `verify` passed 181/181 tests against isolated PostgreSQL database `minicbs_test`, including Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing; the existing `minicbs` database and seeded data were preserved. Independent developer review and OpenSpec archive remain pending approval.
+
+### Ledger schema and account mappings
+- Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
+- Seeded the internal `CASH_CLEARING` ledger account and added ledger-account mappings for existing customer accounts.
+- Added PostgreSQL foreign keys, indexes, unique constraints, positive-amount/direction/type/status checks, and rollback support.
+- Transaction and ledger entities, repositories, and PostgreSQL persistence tests verify monetary precision, relationships, constraints and ledger-account uniqueness.
+- New customer accounts receive a matching `CUSTOMER-<accountId>` ledger mapping in the same account-opening transaction.
+
+### Deposit and withdrawal
+- Implemented service-level `BigDecimal` validation: amounts must be present and positive, have at most two fractional digits, and remain within `NUMERIC(19,2)` precision; accepted amounts are normalized to scale two without silent rounding.
+- Deposits are permitted for ACTIVE and SUSPENDED accounts. Withdrawals require an ACTIVE account and sufficient funds.
+- Deposit posting: `CASH_CLEARING` DEBIT and customer ledger CREDIT.
+- Withdrawal posting: customer ledger DEBIT and `CASH_CLEARING` CREDIT.
+- Account balance updates, transaction records and ledger entries commit within the same Spring transaction boundary orchestrated by `TransactionTemplate`.
+- Deposit balance overflow is a business conflict, while invalid amounts remain validation errors.
+- REST endpoints expose `POST /api/transactions/deposits` and `POST /api/transactions/withdrawals`.
+- Successful operations return HTTP 201 with `Location: /api/transactions/{id}`.
+- Domain error mappings: HTTP 400 for invalid request amounts, HTTP 404 for unknown accounts, and HTTP 409 for account status, insufficient-funds and resulting-balance conflict conditions.
+
+### Internal transfers
+- Added `AccountRepository.findAllByIdForUpdate` with a pessimistic write lock and `ORDER BY account.id ASC` to lock both requested accounts in a stable order regardless of transfer direction.
+- Added `FinancialTransactionService.transfer(idempotencyKey, sourceAccountId, destinationAccountId, amount)` using the shared idempotent transaction orchestration and pessimistic account locks.
+- Transfer validation rejects identical source and destination IDs, missing accounts, non-ACTIVE source or destination accounts, insufficient source funds, destination `NUMERIC(19,2)` balance overflow, and invalid amounts using the shared monetary validation.
+- Successful transfers update both account balances, create one `COMPLETED` `TRANSFER` transaction with the client-provided idempotency key and `TRANSFER:<sourceId>:<destinationId>:<normalizedAmount>` request fingerprint, and post exactly two customer ledger entries: source `DEBIT` and destination `CREDIT`.
+- Transfers never use the `CASH_CLEARING` ledger account and run the existing ledger balancing verification before returning `FinancialTransactionResponse`.
+- REST endpoint `POST /api/transactions/transfers` accepts `TransferRequest` with required positive `sourceAccountId`, `destinationAccountId`, and `amount` fields and rejects unknown JSON properties using the existing DTO convention.
+- Successful transfers return HTTP 201, the existing `FinancialTransactionResponse`, and `Location: /api/transactions/{id}`; rejected transfers map validation failures to HTTP 400, unknown accounts to HTTP 404, and account status, insufficient-funds, and overflow conflicts to HTTP 409 without partial writes.
+
+### Atomic rollback verification
+- Added PostgreSQL-trigger-based failure injection for financial transaction inserts, ledger-entry inserts and account balance updates.
+- Verified deposit and withdrawal transaction insert failures leave account balances, transactions and ledger entries unchanged.
+- Verified deposit and withdrawal ledger-entry partial-write failures roll back the transaction and all ledger entries.
+- Verified transfer destination credit failure after the source debit insert rolls back both account balances, the transaction and all ledger entries.
+- Verified account update failures after transaction and ledger writes roll back the transaction, ledger entries and account balance update.
+- Trigger/function cleanup and `CASH_CLEARING` ledger integrity are verified after each rollback test.
+
+### Client idempotency and duplicate-key race resolution
+- Deposit, withdrawal and transfer endpoints require a nonblank `Idempotency-Key` header of at most 255 characters; missing, blank or oversized keys are rejected with HTTP 400 and no financial changes.
+- Canonical request fingerprints contain operation type, affected account IDs, and amount normalized to two decimal places: `DEPOSIT:<accountId>:<amount>`, `WITHDRAWAL:<accountId>:<amount>`, and `TRANSFER:<sourceId>:<destinationId>:<amount>`.
+- Keys are stored unchanged on `financial_transactions` and are globally unique across operation types through the existing `uq_financial_transactions_idempotency_key` database constraint.
+- Repeating an operation with the same key and fingerprint returns the original persisted transaction result with HTTP 201 and `Location: /api/transactions/{id}` without changing balances or ledger entries. Reusing a key with a different operation type, account or amount returns HTTP 409.
+- Duplicate-key insert races are resolved after the failed transaction rolls back by reading the winning transaction in a fresh `PROPAGATION_REQUIRES_NEW` read-only transaction; unrelated data integrity failures are rethrown unchanged.
+- Business validation failures raised before persistence, such as insufficient funds or suspended accounts, do not create an idempotency record because the schema stores only completed transactions.
+
+### Transaction detail and bounded account history
+- Added `GET /api/transactions/{id}` returning the persisted transaction detail with `id`, `type`, `amount`, `status`, `createdAt`, and `affectedAccountIds`; unknown transaction IDs return HTTP 404.
+- Added `GET /api/accounts/{id}/transactions?page=&size=` returning `content`, `page`, `size`, `totalElements`, and `totalPages`. The default page is 0 with size 20; size 100 is accepted, while negative pages, size below 1, or size above 100 return HTTP 400 before any history query executes.
+- Account history includes every transaction tied to the account through its ledger entries, so transfers appear in both the source and destination account histories. Missing accounts return HTTP 404.
+- Affected account identifiers are resolved from customer ledger-account mappings (excluding the clearing account), sorted ascending and deduplicated. `FinancialTransactionResponse` exposes these identifiers for detail reads, history items, and create/idempotent-retry responses.
+- Account history queries are ordered deterministically by `created_at DESC, id DESC` and use an `exists` predicate to avoid duplicate transaction rows for an account.
+- Added `TransactionNotFoundException` with centralized HTTP 404 mapping and centralized HTTP 400 handling for invalid path/query argument types.
+
+### Compensating transaction reversals
+- Added `POST /api/transactions/{id}/reversals` returning HTTP 201 with the compensating transaction representation and `Location: /api/transactions/{reversalId}`. Unknown original transactions return HTTP 404; repeated or ineligible reversals return HTTP 409.
+- Added `FinancialTransactionService.reverse(Long)` using one transaction boundary. It verifies the original transaction exists, is `COMPLETED`, and has no existing reversal, then loads the original ledger entries to derive affected customer accounts.
+- Affected customer accounts are locked in ascending ID order through `AccountRepository.findAllByIdForUpdate`; the already-reversed check is repeated after locking, and the database unique constraint on `reverses_transaction_id` remains the final concurrent-duplicate guard. Violation of `uq_financial_transactions_reversal` maps to HTTP 409.
+- Reversal creates a new `COMPLETED` `REVERSAL` transaction with the original amount, a `REVERSAL:<originalId>` internal idempotency key/fingerprint, and a `reverses_transaction_id` relationship to the original transaction. The original transaction and its ledger entries are left unchanged.
+- The internal `REVERSAL:` idempotency-key prefix is reserved: client-supplied deposit, withdrawal, and transfer keys starting with `REVERSAL:` are rejected with HTTP 400 before any financial changes, preventing a client transaction from occupying the key needed by a later reversal.
+- Reversal ledger postings invert each original entry's direction while preserving its ledger account mapping (`CASH_CLEARING` or `CUSTOMER-<accountId>`). Customer account balance deltas are computed from the original customer entries; ACTIVE and SUSPENDED accounts are permitted, while a reversal that would make any account negative or exceed `NUMERIC(19,2)` precision is rejected with HTTP 409 before writes.
+- Unit tests cover deposit, withdrawal, and transfer reversals, stable lock ordering, unknown and already-reversed transactions, post-lock duplicate detection, insufficient funds, overflow, unique-constraint conflict mapping, and rejection of reserved `REVERSAL:` client keys across all operation types.
+- PostgreSQL-backed service tests cover ACTIVE and SUSPENDED accounts, original history preservation, inverted ledger entries, insufficient funds for deposit and transfer reversals, repeated reversal, unknown transactions, and unchanged database state on failure.
+- REST tests cover created reversal responses and `Location`, transaction/history visibility, repeated reversal HTTP 409, suspended-account success, insufficient funds HTTP 409, unknown/invalid identifier HTTP 404/400, and a regression proving a client cannot claim `REVERSAL:<originalId>` as a key to cause an unexpected reversal server error; reserved-key attempts return HTTP 400 and the subsequent reversal returns HTTP 201 with the internal key.
+- Concurrency tests hold an account lock while three simultaneous reversal attempts wait, then verify exactly one reversal succeeds, two conflict, balances and ledger counts change once, and original postings remain intact.
+- PostgreSQL trigger-based rollback tests inject failures on reversal transaction insert, reversal ledger-entry insert, and account balance update, verifying full rollback of transaction, ledger entries, and balance changes.
+- No new Liquibase migration was required; the existing `REVERSAL` type, `reverses_transaction_id` foreign key, and unique reversal constraint support the implementation.
+
+### Verification evidence
+- Task 2.1: 17 tests passed across the financial transaction service unit suite, PostgreSQL service integration suite and API exception-handler tests.
+- Task 2.2: combined 57 tests passed across transaction service, persistence, REST, account service and account REST suites.
+- Task 2.3 latest revision `e39bdaf54f7f879df5d14dcea9969af5dfab63be`:
+  - Rollback suite: 6 passed, 0 failures, 0 errors, 0 skipped.
+  - Combined relevant transaction suite: 43 passed, 0 failures, 0 errors, 0 skipped.
+  - PostgreSQL cleanup confirmed no rollback-test accounts or triggers remain and `CASH_CLEARING` remains intact.
+  - `git diff --check` passed.
+- Task 3.1 focused transaction suite command: `.\mvnw.cmd -q '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionRollbackIntegrationTest,TransactionRestControllerTest,FinancialTransactionPersistenceTest' test`.
+  - `FinancialTransactionServiceTest`: 16 passed.
+  - `FinancialTransactionServiceIntegrationTest`: 9 passed.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed.
+  - `TransactionRestControllerTest`: 7 passed.
+  - `FinancialTransactionPersistenceTest`: 15 passed.
+  - Combined: 54 tests passed, 0 failures, 0 errors, 0 skipped.
+  - PostgreSQL cleanup confirmed no rollback/transaction test accounts or triggers remain, `CASH_CLEARING` remains intact, and pre-existing seeded accounts were left untouched.
+  - `git diff --check` passed.
+- Task 3.2 focused transaction suite command: `.\mvnw.cmd -q '-Dtest=TransactionRestControllerTest,FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionPersistenceTest' test`.
+  - `TransactionRestControllerTest`: 14 passed, covering successful transfer creation and response/`Location` headers, persisted balances/transaction/ledger postings, same-account and validation rejections, unknown accounts, suspended accounts, insufficient funds, destination overflow, and no partial writes.
+  - `FinancialTransactionServiceTest`: 16 passed.
+  - `FinancialTransactionServiceIntegrationTest`: 9 passed.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed.
+  - `FinancialTransactionPersistenceTest`: 15 passed.
+  - Combined: 61 tests passed, 0 failures, 0 errors, 0 skipped.
+  - PostgreSQL cleanup confirmed no REST/rollback test accounts or `tr_fail_%` triggers remain and `CASH_CLEARING` remains intact.
+  - `git diff --check` passed.
+- Task 3.3 and Task 4.1 latest focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest' test` against PostgreSQL 17:
+  - `FinancialTransactionConcurrencyTest`: 4 passed, covering concurrent withdrawals serializing without overdrawing, concurrent opposite-direction transfers preserving balances and balanced ledger entries, concurrent identical same-key requests returning one result and applying effects once, and concurrent same-key mismatched requests allowing one winner while rolling back the loser.
+  - `TransactionRestControllerTest`: 17 passed, including missing/blank/oversized key HTTP 400 responses, replay of identical deposit/withdrawal/transfer requests, and HTTP 409 conflicts for key reuse across operation types or payloads.
+  - `FinancialTransactionPersistenceTest`: 16 passed, including database rejection of duplicate idempotency keys across operation types.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed, preserving rollback assertions with explicit client keys.
+  - `FinancialTransactionServiceIntegrationTest`: 13 passed, including identical retries for deposit/withdrawal/transfer and mismatched/cross-operation conflicts without duplicate financial effects.
+  - `FinancialTransactionServiceTest`: 22 passed, including key validation, canonical fingerprint storage, replay/conflict behavior, duplicate-key race resolution in a fresh read transaction, and rethrow of unrelated integrity failures.
+  - Combined: 79 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+  - `git diff --check` passed with only Git line-ending notices for edited files.
+- Task 4.2 focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
+  - `ApiExceptionHandlerTest`: 4 passed, including HTTP 404 for unknown transactions and HTTP 400 for invalid argument types.
+  - `FinancialTransactionConcurrencyTest`: 4 passed, preserving existing concurrent withdrawal, transfer, and duplicate-key race coverage.
+  - `TransactionRestControllerTest`: 21 passed, including transaction detail fields and affected accounts, history across both transfer participants, deterministic `created_at DESC, id DESC` ordering, default page size 20, page/page-size navigation, size 100 acceptance, rejection of size 101/invalid page arguments, and unknown transaction/account HTTP 404 responses.
+  - `FinancialTransactionPersistenceTest`: 16 passed.
+  - `FinancialTransactionRollbackIntegrationTest`: 7 passed.
+  - `FinancialTransactionServiceIntegrationTest`: 14 passed, including detail and account-history read coverage for deposit, withdrawal, and both transfer accounts.
+  - `FinancialTransactionServiceTest`: 28 passed, including detail lookup, unknown transaction/account rejection, pagination validation before queries, empty-page handling, and affected-account mapping for create/replay/detail/history responses.
+  - Combined: 94 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+- A full `.\mvnw.cmd -q test` run was also attempted, but unrelated customer and account-page tests failed because the shared PostgreSQL database contained pre-existing seeded `Alex Morgan` accounts/customers. All transaction test classes passed; the seeded data was left untouched.
+- At Task 4.2 completion, no full Maven `verify` result had been claimed for this Phase 3 implementation stage.
+- Task 5.1 focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
+  - `ApiExceptionHandlerTest`: 4 passed.
+  - `FinancialTransactionConcurrencyTest`: 5 passed, including three concurrent reversals of the same transaction yielding exactly one success and two conflicts with only one reversal/ledger pair persisted.
+  - `TransactionRestControllerTest`: 27 passed, including reversal creation/`Location`, preserved history, repeated reversal HTTP 409, suspended-account reversal success, insufficient funds HTTP 409, unknown/invalid identifier HTTP 404/400, and reserved `REVERSAL:` prefix regression coverage proving collision attempts return HTTP 400 and do not break reversal.
+  - `FinancialTransactionPersistenceTest`: 16 passed, including database enforcement of the unique reversal relationship.
+  - `FinancialTransactionRollbackIntegrationTest`: 10 passed, including reversal rollback after transaction insert failure, ledger-entry insert failure, and account update failure.
+  - `FinancialTransactionServiceIntegrationTest`: 21 passed, including ACTIVE/SUSPENDED reversal success, original transaction/ledger preservation, insufficient funds, repeated reversal, and unknown transaction behavior.
+  - `FinancialTransactionServiceTest`: 38 passed, including reversal ledger inversion, stable account locking, validation, conflict mapping, and reserved `REVERSAL:` key rejection.
+  - Combined: 121 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+  - PostgreSQL cleanup confirmed no reversal test rows, temporary test customers/accounts, or `tr_fail_%` triggers remain, and `CASH_CLEARING` remains intact.
+  - `git diff --check` passed with only Git line-ending notices for edited files.
+- Task 5.2 complete financial transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
+  - `ApiExceptionHandlerTest`: 4 passed.
+  - `FinancialTransactionConcurrencyTest`: 5 passed, covering concurrent withdrawals, opposite-direction transfers, identical and mismatched idempotency-key races, and duplicate reversal attempts.
+  - `TransactionRestControllerTest`: 27 passed, covering deposits, withdrawals, transfers, reversals, idempotency/replay conflicts, validation, transaction detail/history, and unknown-resource responses.
+  - `FinancialTransactionPersistenceTest`: 16 passed, including database constraints and unique idempotency/reversal relationships.
+  - `FinancialTransactionRollbackIntegrationTest`: 10 passed, including forced failures during deposit, withdrawal, transfer, and reversal persistence.
+  - `FinancialTransactionServiceIntegrationTest`: 21 passed, including ledger balancing and rollback/insufficient-fund invariants.
+  - `FinancialTransactionServiceTest`: 38 passed, including validation, idempotency resolution, and reversal logic.
+  - Combined: 121 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+- Task 5.2 full Maven verification — verified final run executed from IntelliJ against the isolated PostgreSQL database `minicbs_test`:
+  - Overall Surefire result: 181 tests run, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+  - Maven WAR packaging and Spring Boot repackage completed successfully, producing `target/minicbs-0.0.1-SNAPSHOT.war`.
+  - Spring context startup exercised Liquibase migration/validation and Hibernate schema validation (`ddl-auto: validate`) against PostgreSQL, including transaction and ledger schema and constraints.
+  - The run included all seven focused transaction/exception suites (121 tests: service, PostgreSQL integration, persistence, REST, rollback, concurrency, and API exception handling) together with the Phase 1/2 customer, account, JSP, and application-context tests.
+  - Workspace verification artifacts corroborate the final run: 20 Surefire XML reports under `target/surefire-reports` total 181 tests with 0 failures, 0 errors, and 0 skipped, and `target/minicbs-0.0.1-SNAPSHOT.war` is present.
+  - Read-only PostgreSQL verification during Task 5.3 confirmed both `minicbs` and `minicbs_test` exist and existing `minicbs` seeded data was preserved: 5 `Alex Morgan0`–`Alex Morgan4` customers, 5 accounts (IDs 440–444, balance 750.00 each), 6 ledger accounts including `CASH_CLEARING`, 10 financial transactions, and 20 ledger entries; no test records or `tr_fail_%` triggers remain.
+  - Historical context: an earlier Task 5.2 attempt against the shared seeded `minicbs` database reached schema validation and passed all transaction tests but failed 14 unrelated Phase 2 tests that assume an empty shared database. The isolated `minicbs_test` run resolved that test-environment blocker without modifying application code, unrelated tests, or seeded data.
+- Task 5.3 documentation and OpenSpec verification:
+  - Updated `docs/PROGRESS.md`, `openspec/changes/financial-transaction-engine/tasks.md`, `design.md`, and `specs/financial-transactions/spec.md` to record the verified Task 5.2 result, complete Tasks 5.2/5.3, and align OpenSpec documentation with reserved `REVERSAL:` key validation and reversal behavior.
+  - `openspec validate --all --strict`: passed (4 items: 3 specs and the financial-transaction-engine change, 0 failed).
+  - `openspec doctor`: OpenSpec root reported `ok`; no relationship references declared.
+  - `git diff --check`: passed with only Git line-ending notices for edited files.
+
+### Scope notes and unresolved issues
+- No unresolved implementation or verification issues remain within Phase 3.
+- Full Maven verification requires the isolated empty `minicbs_test` database because Phase 2 customer/account tests assume an empty shared database; running them against the seeded `minicbs` database remains an environment/test-isolation constraint outside Phase 3 scope.
+- `DATABASE_LEARNING_PROGRESS.md` was requested for review during Task 5.3 but is not present in the repository or its Git history.
+- OpenSpec change archival and independent developer review have not been performed and require explicit approval.
+
+### Remaining Phase 3 work
+- [x] 5.1 Compensating transaction reversal and single-reversal enforcement.
+- [x] 5.2 Full financial transaction suite and Maven verification against PostgreSQL.
+- [x] 5.3 Final Phase 3 documentation update and verification.
+
+### Next recommended task
+- Obtain developer approval for independent Phase 3 review and OpenSpec archive; after approval, propose and start Phase 4 — Banking Operations (audit logging, failed transaction investigation, reconciliation, operational dashboard, status tracking, and Linux operational scripts) only with explicit developer approval.
 
 ## Phase 4 — Banking Operations
 
@@ -143,7 +302,9 @@ Status: Not Started.
 
 ## Development Notes
 
-- Customer profile registration, retrieval, and update are implemented on the Phase 2 branch; account, transaction, and ledger modules remain unimplemented.
-- Liquibase created the customer table through the Phase 2 changeset; Hibernate validates the migrated schema at startup.
+- Phase 1 foundation and Phase 2 customer/account management are complete.
+- Phase 3 financial transaction engine is complete: ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
+- Final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
+- The next step is developer review and approval for OpenSpec archive, then explicit approval before proposing or starting Phase 4 — Banking Operations.
 - Foundation startup and health endpoint have been verified.
-- All phases require explicit developer approval before proceeding.
+- All later implementation tasks require explicit developer approval before proceeding.

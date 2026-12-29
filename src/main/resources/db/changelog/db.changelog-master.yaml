@@ -5,3 +5,6 @@ databaseChangeLog:
   - include:
       file: changes/002-create-accounts.yaml
       relativeToChangelogFile: true
+  - include:
+      file: changes/003-create-financial-transaction-ledger.yaml
+      relativeToChangelogFile: true

@@ -4,6 +4,7 @@ import com.minicbs.minicbs.account.entity.Account;
 import com.minicbs.minicbs.account.entity.AccountStatus;
 import com.minicbs.minicbs.account.entity.AccountType;
 import com.minicbs.minicbs.account.repository.AccountRepository;
+import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
 import com.minicbs.minicbs.account.service.AccountService;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
@@ -40,6 +41,7 @@ class AccountPageControllerTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private AccountRepository accountRepository;
+    @Autowired private LedgerAccountRepository ledgerAccountRepository;
     @Autowired private AccountService accountService;
 
     private final List<Long> testAccountIds = new ArrayList<>();
@@ -58,6 +60,9 @@ class AccountPageControllerTest {
 
     @AfterEach
     void removeTestRecords() {
+        testAccountIds.forEach(accountId ->
+                ledgerAccountRepository.findByAccountId(accountId)
+                        .ifPresent(mapping -> ledgerAccountRepository.deleteById(mapping.getId())));
         testAccountIds.forEach(accountRepository::deleteById);
         testAccountIds.clear();
         if (customerId != null) customerRepository.deleteById(customerId);
