@@ -4,7 +4,7 @@
 
 - Project: Mini Core Banking System
 - Current Phase: Phase 3 — Financial Transaction Engine
-- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified.
+- Overall Status: In progress; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified. The complete financial transaction suite passes 121/121 tests; full Maven `verify` is blocked by unrelated Phase 2 customer/account tests that assume an empty shared database.
 - Last Updated: 2026-12-29
 
 ## Phase Overview
@@ -13,7 +13,7 @@
 |---|---|---|
 | Phase 1 | Project Foundation | Complete |
 | Phase 2 | Customer and Account Management | Complete |
-| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, idempotency, transaction detail/history, and compensating reversal complete; integrated verification remains |
+| Phase 3 | Financial Transaction Engine | In Progress — ledger, deposit/withdrawal and internal transfer service/REST slices, concurrency, idempotency, transaction detail/history, and compensating reversal complete; transaction suite passes, full Maven verify blocked by unrelated seeded-data Phase 2 tests |
 | Phase 4 | Banking Operations | Not Started |
 | Phase 5 | Testing and Final Review | Not Started |
 
@@ -117,7 +117,7 @@ Status: Complete; account persistence, service, REST, and JSP slices implemented
 
 ## Phase 3 — Financial Transaction Engine
 
-Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal are implemented and verified.
+Status: In progress. Ledger foundation, deposit/withdrawal service operations, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal are implemented and verified. The complete financial transaction suite passes against PostgreSQL; full Maven `verify` is blocked only by unrelated Phase 2 customer/account tests against shared seeded data.
 
 ### Ledger schema and account mappings
 - Added a Liquibase changeset for `financial_transactions`, `ledger_accounts`, and `ledger_entries`.
@@ -229,7 +229,7 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
   - `FinancialTransactionServiceTest`: 28 passed, including detail lookup, unknown transaction/account rejection, pagination validation before queries, empty-page handling, and affected-account mapping for create/replay/detail/history responses.
   - Combined: 94 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
 - A full `.\mvnw.cmd -q test` run was also attempted, but unrelated customer and account-page tests failed because the shared PostgreSQL database contained pre-existing seeded `Alex Morgan` accounts/customers. All transaction test classes passed; the seeded data was left untouched.
-- No full Maven `verify` result is claimed for this Phase 3 implementation stage.
+- At Task 4.2 completion, no full Maven `verify` result had been claimed for this Phase 3 implementation stage.
 - Task 5.1 focused transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
   - `ApiExceptionHandlerTest`: 4 passed.
   - `FinancialTransactionConcurrencyTest`: 5 passed, including three concurrent reversals of the same transaction yielding exactly one success and two conflicts with only one reversal/ledger pair persisted.
@@ -241,14 +241,31 @@ Status: In progress. Ledger foundation, deposit/withdrawal service operations, i
   - Combined: 121 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
   - PostgreSQL cleanup confirmed no reversal test rows, temporary test customers/accounts, or `tr_fail_%` triggers remain, and `CASH_CLEARING` remains intact.
   - `git diff --check` passed with only Git line-ending notices for edited files.
+- Task 5.2 complete financial transaction suite command: `.\mvnw.cmd '-Dtest=FinancialTransactionServiceTest,FinancialTransactionServiceIntegrationTest,FinancialTransactionPersistenceTest,TransactionRestControllerTest,FinancialTransactionRollbackIntegrationTest,FinancialTransactionConcurrencyTest,ApiExceptionHandlerTest' test` against PostgreSQL 17:
+  - `ApiExceptionHandlerTest`: 4 passed.
+  - `FinancialTransactionConcurrencyTest`: 5 passed, covering concurrent withdrawals, opposite-direction transfers, identical and mismatched idempotency-key races, and duplicate reversal attempts.
+  - `TransactionRestControllerTest`: 27 passed, covering deposits, withdrawals, transfers, reversals, idempotency/replay conflicts, validation, transaction detail/history, and unknown-resource responses.
+  - `FinancialTransactionPersistenceTest`: 16 passed, including database constraints and unique idempotency/reversal relationships.
+  - `FinancialTransactionRollbackIntegrationTest`: 10 passed, including forced failures during deposit, withdrawal, transfer, and reversal persistence.
+  - `FinancialTransactionServiceIntegrationTest`: 21 passed, including ledger balancing and rollback/insufficient-fund invariants.
+  - `FinancialTransactionServiceTest`: 38 passed, including validation, idempotency resolution, and reversal logic.
+  - Combined: 121 tests passed, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS.
+- Task 5.2 full Maven verification command: `.\mvnw.cmd verify` against the configured PostgreSQL 17 database:
+  - Liquibase reported `public.databasechangelog` up to date with 3 previously run changesets and 0 new changesets; Hibernate initialized with `ddl-auto: validate`, confirming schema validation against PostgreSQL.
+  - All 117 financial transaction tests passed within the full run, along with `ApiExceptionHandlerTest` (4) and `MiniCbsApplicationTests` (1).
+  - Overall Surefire result: 181 tests run, 2 failures, 12 errors, 0 skipped; `BUILD FAILURE` occurred in the test phase before WAR packaging/verification could complete.
+  - Failure investigation: all 14 failures/errors are unrelated Phase 2 customer/account tests that assume a shared database is empty. `AccountPageControllerTest` has 2 assertion failures (`accountRepository.count()` expected 0 but found 5); `CustomerConcurrentUpdateTest` (1 error), `CustomerRestControllerTest` (6 errors), and `CustomerPageControllerTest` (5 errors) fail because their `customerRepository.deleteAll()` setup/cleanup violates `fk_accounts_customer` from the pre-existing seeded accounts.
+  - Seeded PostgreSQL data was verified unchanged after the run: 5 seeded `Alex Morgan0`–`Alex Morgan4` customers, 5 seeded accounts (IDs 440–444, balance 750.00 each), 10 seeded transactions, and 20 ledger entries remain; no test records or `tr_fail_%` triggers remain, and `CASH_CLEARING` is intact.
+  - Root cause is Phase 2 test isolation against shared seeded data, not the financial transaction implementation. No unrelated seeded data or Phase 2 tests were modified.
+- `git diff --check` passed with only Git line-ending notices for edited files.
 
 ### Remaining Phase 3 work
 - [x] 5.1 Compensating transaction reversal and single-reversal enforcement.
-- [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL (next task).
+- [ ] 5.2 Full financial transaction suite and Maven verification against PostgreSQL (blocked: full `verify` fails on unrelated Phase 2 seeded-data test assumptions; complete transaction suite passed 121/121).
 - [ ] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Task 5.2 — Run the financial transaction suite and full Maven verification against PostgreSQL; verify Liquibase/Hibernate schema validation, rollback, idempotency, concurrency, and ledger balancing scenarios.
+- Resolve the Phase 2 customer/account test isolation issue for shared seeded PostgreSQL data (or obtain approval to run full verification against an isolated clean database), then rerun Task 5.2 and complete Task 5.3.
 
 ## Phase 4 — Banking Operations
 
@@ -276,7 +293,7 @@ Status: Not Started.
 
 - Phase 1 foundation and Phase 2 customer/account management are complete.
 - Phase 3 currently includes the ledger foundation, deposit/withdrawal service, internal transfer service and REST API, deposit/withdrawal REST APIs, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
-- The next task is Task 5.2: run the financial transaction suite and full Maven verification against PostgreSQL.
-- Final Phase 3 integrated verification and documentation (Tasks 5.2 and 5.3) remain outstanding.
+- Task 5.2 complete financial transaction suite passed 121/121 tests; full Maven `verify` reached PostgreSQL schema validation and passed all transaction tests but failed on unrelated Phase 2 customer/account tests that assume an empty database with seeded data present.
+- The next step is to resolve the unrelated Phase 2 test isolation blocker (or obtain approval to verify against an isolated clean database), then rerun Task 5.2 and complete Task 5.3.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.
