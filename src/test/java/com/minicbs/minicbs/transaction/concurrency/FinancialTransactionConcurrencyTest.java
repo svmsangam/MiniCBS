@@ -118,9 +118,7 @@ class FinancialTransactionConcurrencyTest {
                     }))
                     .toList();
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All withdrawal attempts should start");
-            Thread.sleep(150);
-            assertTrue(futures.stream().noneMatch(Future::isDone),
-                    "Withdrawals should wait for the account lock before completing");
+            awaitAccountLockWaiters(3);
 
             releaseLock.countDown();
             lockHolder.get(5, TimeUnit.SECONDS);
@@ -189,13 +187,8 @@ class FinancialTransactionConcurrencyTest {
                                 destinationAccountId, accountId, new BigDecimal("20.00")));
                     }))
                     .toList();
-            List<Future<OperationOutcome>> allFutures = new ArrayList<>(accountToDestinationFutures);
-            allFutures.addAll(destinationToAccountFutures);
-
             assertTrue(attemptsStarted.await(5, TimeUnit.SECONDS), "All transfer attempts should start");
-            Thread.sleep(150);
-            assertTrue(allFutures.stream().noneMatch(Future::isDone),
-                    "Transfers should wait for both account locks before completing");
+            awaitAccountLockWaiters(4);
 
             releaseLock.countDown();
             lockHolder.get(5, TimeUnit.SECONDS);
@@ -313,6 +306,42 @@ class FinancialTransactionConcurrencyTest {
             }
         }
         return outcomes;
+    }
+
+    private void awaitAccountLockWaiters(int expectedWaiters) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (countAccountLockWaiters() == expectedWaiters) {
+                return;
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(
+                        "Interrupted while waiting for PostgreSQL account lock waiters", exception);
+            }
+        }
+        assertEquals(expectedWaiters, countAccountLockWaiters(),
+                "Expected competing transactions to be waiting on PostgreSQL account locks");
+    }
+
+    private long countAccountLockWaiters() {
+        Long waiting = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT account_locks.pid)
+                FROM pg_locks account_locks
+                JOIN pg_stat_activity activity ON activity.pid = account_locks.pid
+                WHERE account_locks.locktype = 'tuple'
+                  AND account_locks.relation = 'accounts'::regclass
+                  AND activity.state = 'active'
+                  AND activity.wait_event_type = 'Lock'
+                  AND EXISTS (
+                      SELECT 1 FROM pg_locks waiting_locks
+                      WHERE waiting_locks.pid = account_locks.pid
+                        AND NOT waiting_locks.granted
+                  )
+                """, Long.class);
+        return waiting == null ? 0 : waiting;
     }
 
     private long countTransactionsByFingerprint(String fingerprint) {
