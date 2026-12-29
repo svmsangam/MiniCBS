@@ -189,6 +189,20 @@ class FinancialTransactionServiceTest {
     }
 
     @Test
+    void reservedReversalPrefixIdempotencyKeysAreRejectedBeforeFinancialChanges() {
+        for (String key : java.util.Arrays.asList("REVERSAL:", "REVERSAL:910")) {
+            assertThrows(TransactionValidationException.class,
+                    () -> service.deposit(key, 51L, new BigDecimal("25.00")));
+            assertThrows(TransactionValidationException.class,
+                    () -> service.withdraw(key, 51L, new BigDecimal("25.00")));
+            assertThrows(TransactionValidationException.class,
+                    () -> service.transfer(key, 51L, 52L, new BigDecimal("25.00")));
+        }
+        verifyNoInteractions(accountRepository, ledgerAccountRepository, transactionRepository,
+                ledgerEntryRepository);
+    }
+
+    @Test
     void duplicateKeyRaceReturnsWinningTransactionFromFreshResolution() {
         Account account = account(AccountStatus.ACTIVE, new BigDecimal("100.00"));
         LedgerAccount customer = ledgerAccount(51L, LedgerAccountType.CUSTOMER);

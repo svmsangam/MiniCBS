@@ -500,6 +500,52 @@ class TransactionRestControllerTest {
     }
 
     @Test
+    void reservedReversalPrefixCannotCollideWithInternalReversalIdempotencyKey() throws Exception {
+        Long depositId = performTransaction("/api/transactions/deposits",
+                "rest-reversal-prefix-source",
+                "{\"accountId\":" + account.getId() + ",\"amount\":25.50}");
+        createdTransactionIds.add(depositId);
+        String internalReversalKey = "REVERSAL:" + depositId;
+        long transactionCountAfterDeposit = transactionRepository.count();
+        long ledgerEntryCountAfterDeposit = ledgerEntryRepository.count();
+
+        mockMvc.perform(post("/api/transactions/deposits")
+                        .header("Idempotency-Key", internalReversalKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":" + account.getId() + ",\"amount\":10.00}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/transactions/withdrawals")
+                        .header("Idempotency-Key", internalReversalKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":" + account.getId() + ",\"amount\":10.00}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/transactions/transfers")
+                        .header("Idempotency-Key", internalReversalKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourceAccountId\":" + account.getId()
+                                + ",\"destinationAccountId\":" + destinationAccount.getId()
+                                + ",\"amount\":10.00}"))
+                .andExpect(status().isBadRequest());
+
+        assertEquals(new BigDecimal("125.50"), balanceOf(account));
+        assertEquals(transactionCountAfterDeposit, transactionRepository.count());
+        assertEquals(ledgerEntryCountAfterDeposit, ledgerEntryRepository.count());
+
+        var result = mockMvc.perform(post("/api/transactions/" + depositId + "/reversals"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.type").value("REVERSAL"))
+                .andExpect(jsonPath("$.amount").value(25.50))
+                .andReturn();
+
+        Long reversalId = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("id").asLong();
+        createdTransactionIds.add(reversalId);
+        assertEquals(internalReversalKey,
+                transactionRepository.findById(reversalId).orElseThrow().getIdempotencyKey());
+        assertEquals(new BigDecimal("100.00"), balanceOf(account));
+    }
+
+    @Test
     void identicalRetriesAcrossEndpointsReturnOriginalResultAndApplyEffectsOnce() throws Exception {
         long transactionCountBefore = transactionRepository.count();
         long ledgerEntryCountBefore = ledgerEntryRepository.count();

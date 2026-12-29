@@ -51,6 +51,7 @@ public class FinancialTransactionService {
     private static final String CLEARING_CODE = "CASH_CLEARING";
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 255;
     private static final int MAX_HISTORY_PAGE_SIZE = 100;
+    private static final String REVERSAL_IDEMPOTENCY_PREFIX = "REVERSAL:";
     private static final String IDEMPOTENCY_KEY_CONSTRAINT =
             "uq_financial_transactions_idempotency_key";
     private static final String REVERSAL_UNIQUE_CONSTRAINT =
@@ -349,8 +350,8 @@ public class FinancialTransactionService {
         reversal.setType(TransactionType.REVERSAL);
         reversal.setAmount(original.getAmount());
         reversal.setStatus(TransactionStatus.COMPLETED);
-        reversal.setIdempotencyKey("REVERSAL:" + transactionId);
-        reversal.setRequestFingerprint("REVERSAL:" + transactionId);
+        reversal.setIdempotencyKey(REVERSAL_IDEMPOTENCY_PREFIX + transactionId);
+        reversal.setRequestFingerprint(REVERSAL_IDEMPOTENCY_PREFIX + transactionId);
         reversal.setReverses(original);
         reversal.setCreatedAt(timestamp);
         FinancialTransaction savedReversal = transactionRepository.saveAndFlush(reversal);
@@ -499,6 +500,11 @@ public class FinancialTransactionService {
         if (idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
             throw new TransactionValidationException(
                     "Idempotency-Key header must not exceed " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters.");
+        }
+        if (idempotencyKey.startsWith(REVERSAL_IDEMPOTENCY_PREFIX)) {
+            throw new TransactionValidationException(
+                    "Idempotency-Key header must not use the reserved "
+                            + REVERSAL_IDEMPOTENCY_PREFIX + " prefix.");
         }
         return idempotencyKey;
     }
