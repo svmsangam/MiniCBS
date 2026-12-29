@@ -276,11 +276,33 @@ Status: Complete. Ledger foundation, deposit/withdrawal service operations, inte
 - [x] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Obtain developer approval for independent Phase 3 review and OpenSpec archive; after approval, propose and start Phase 4 — Banking Operations (audit logging, failed transaction investigation, reconciliation, operational dashboard, status tracking, and Linux operational scripts) only with explicit developer approval.
+- Obtain developer approval for independent Phase 3 review and OpenSpec archive; after approval, propose and start Phase 4 — Banking Operations only with explicit developer approval. Phase 4 begins with one foundational Logging and Audit Infrastructure OpenSpec change, followed by transaction status tracking, failed transaction investigation, reconciliation, operational dashboard, Linux operational scripts, and troubleshooting documentation.
 
 ## Phase 4 — Banking Operations
 
 Status: Not Started.
+
+### Agreed Scope
+
+#### Foundational feature — Logging and Audit Infrastructure
+
+Treat this as one foundational OpenSpec change with two clearly separated responsibilities:
+
+- **Application diagnostic logging:** use the existing Spring Boot logging infrastructure (SLF4J/Logback), establish consistent conventions and log levels, add meaningful diagnostic logging for important operations, include transaction and correlation context where appropriate, log exceptions with useful detail, avoid sensitive or unnecessary personal/financial data, and support operational troubleshooting.
+- **Persistent audit logging:** record important business and operational events in PostgreSQL, capturing event type, entity/reference, timestamp and available actor/context information while preserving the distinction from diagnostic logs and considering transactional consistency and audit-record reliability.
+
+No new logging framework or unnecessary dependencies are prescribed.
+
+#### Remaining Phase 4 features
+
+- Transaction status tracking.
+- Failed transaction investigation.
+- Reconciliation.
+- Operational dashboard.
+- Linux startup, shutdown, health-check and log-inspection scripts.
+- Troubleshooting documentation.
+
+No Phase 4 implementation has started.
 
 ## Phase 5 — Testing and Final Review
 
@@ -305,6 +327,6 @@ Status: Not Started.
 - Phase 1 foundation and Phase 2 customer/account management are complete.
 - Phase 3 financial transaction engine is complete: ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
 - Final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
-- The next step is developer review and approval for OpenSpec archive, then explicit approval before proposing or starting Phase 4 — Banking Operations.
+- The next step is developer review and approval for OpenSpec archive, then explicit approval before proposing or starting Phase 4 — Banking Operations, starting with the combined Logging and Audit Infrastructure change (diagnostic logging and persistent auditing as separate responsibilities).
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.
