@@ -24,7 +24,7 @@ See [proposal.md](proposal.md) for motivation and scope. The financial service c
 
 ### Use a separate operational attempt table
 
-Add a Liquibase changeset for `transaction_attempts`, with an independent generated numeric primary key, operation type, outcome, stable reason code, occurrence timestamp, and required correlation ID. Add check constraints for supported operation types and outcome values, plus a non-unique index on `correlation_id` (and optionally `occurred_at` as a secondary index column) for later investigation queries. Do not add account foreign keys or a foreign key to `financial_transactions`.
+Add a Liquibase changeset for `transaction_attempts`, with an independent generated numeric primary key, operation type, outcome, stable reason code, occurrence timestamp, and required correlation ID. Add check constraints for supported operation types and outcome values, plus a non-unique index on `correlation_id` for later investigation queries. Do not add account foreign keys or a foreign key to `financial_transactions`.
 
 The separate table avoids making a failed operation look posted, avoids satisfying the `ledger_entries.transaction_id` relationship with a non-financial record, and avoids reserving an idempotency key. A failed attempt has its own server-generated identity. Its correlation ID can group multiple attempts if a caller reuses a correlation value.
 
@@ -32,7 +32,9 @@ An alternative was to add `FAILED` to `financial_transactions`. That was rejecte
 
 ### Model final outcomes as `REJECTED` and `FAILED`
 
-Use `REJECTED` for expected service-level validation, missing-resource, and business-conflict exceptions. Use `FAILED` for unexpected technical exceptions during financial processing. Store stable reason codes rather than exception messages. Cover deposit, withdrawal, transfer, and reversal service operations; exclude read-only retrieval methods and requests stopped before service invocation. A successful idempotent replay is not an attempt failure.
+Use `REJECTED` for expected service-level validation, missing-resource, and business-conflict exceptions. Use `FAILED` for unexpected technical exceptions. The initial stable reason-code mapping is based only on exception type and known business conditions: `TransactionValidationException` maps to `VALIDATION_FAILED`; `AccountNotFoundException` maps to `ACCOUNT_NOT_FOUND`; `TransactionNotFoundException` maps to `TRANSACTION_NOT_FOUND`; `TransactionConflictException` maps to the generic `BUSINESS_CONFLICT`; and any other unexpected technical exception maps to `TECHNICAL_FAILURE`. Do not parse exception messages to classify reasons. Keep the generic codes where a more specific condition cannot be established reliably from a typed exception or explicit business condition.
+
+Cover deposit, withdrawal, transfer, and reversal service operations. Service-level validation can fail before `TransactionTemplate` begins, for example while validating the amount or idempotency key or detecting identical transfer accounts. Record those failures independently because no financial transaction is active. Failures raised during the financial operation must be recorded only after `TransactionTemplate` has rolled its transaction back. In both cases, the attempt insert uses its independent transaction. Exclude read-only retrieval methods and requests stopped before service invocation. A successful idempotent replay is not an attempt failure.
 
 This distinction gives operators a useful business-versus-technical filter without persisting exception payloads. It also reflects the current synchronous service behavior: operations either return successfully or throw; no durable intermediate state is needed.
 
@@ -48,13 +50,13 @@ Persist operation type, outcome, stable reason code, timestamp, correlation ID, 
 
 ### Establish correlation context at the service boundary when absent
 
-Use the existing MDC correlation key. HTTP requests continue using the ID installed by `CorrelationIdFilter`. For a direct synchronous write-service invocation with no current ID, create a UUID, install it for the duration of the operation, and clear it in a `finally` path. Both diagnostic logs and the failed-attempt writer read the same context. Do not overwrite an existing request context.
+Establish correlation context at the outer boundary of each synchronous financial write-service operation, before service-level validation or transaction execution. HTTP requests continue using the ID installed by `CorrelationIdFilter`. For a direct invocation with no current ID, create a UUID and install it before validation; use the same ID in diagnostic logs and any failed-attempt record. Preserve an existing context without replacing or clearing it. Clear a generated context in a `finally` path on every return or exception exit, including validation failures before `TransactionTemplate` execution.
 
 This keeps correlation propagation local to the existing synchronous modular monolith. Thread-local MDC is not propagated to asynchronous work; asynchronous execution is outside this feature.
 
 ### Keep recording failure from masking the original operation result
 
-If the independent attempt insert fails, do not replace an expected rejection or unexpected financial exception with the recorder exception. Emit an ERROR diagnostic for the failed recording with safe operation context and correlation ID, then rethrow the original operation outcome. A failed attempt may consequently be absent while the attempt store is unavailable; the diagnostic log makes this limitation visible. Successful transaction and audit behavior are not affected.
+If the independent attempt insert fails, do not replace an expected rejection or unexpected financial exception with the recorder exception. This applies both to an expected service-level validation failure before `TransactionTemplate` execution and to an unexpected technical failure after the financial transaction has rolled back. Emit an ERROR diagnostic for the failed recording with safe operation context and correlation ID, then rethrow the original exception in either case. A failed attempt may consequently be absent while the attempt store is unavailable; the diagnostic log makes this limitation visible. Successful transaction and audit behavior are not affected.
 
 ## Risks / Trade-offs
 
