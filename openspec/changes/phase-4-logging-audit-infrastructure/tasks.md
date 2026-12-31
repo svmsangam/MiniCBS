@@ -12,8 +12,8 @@
 
 ## 3. Customer and account audit integration
 
-- [ ] 3.1 Record `CUSTOMER_REGISTERED` and `CUSTOMER_UPDATED` in the customer service transaction; verify profile-only and status-only updates both produce exactly `CUSTOMER_UPDATED`, and audit persistence failure rolls back registration or update with PostgreSQL integration tests. (audit-trail: Audit supported successful business mutations; Audit persistence is atomic with the business mutation)
-- [ ] 3.2 Record `ACCOUNT_CREATED` and `ACCOUNT_STATUS_UPDATED` in the account service transaction; verify successful account creation/status changes produce one matching event and audit persistence failure rolls back account and ledger-account mapping changes. (audit-trail: Audit supported successful business mutations; Audit persistence is atomic with the business mutation)
+- [x] 3.1 Record `CUSTOMER_REGISTERED` and `CUSTOMER_UPDATED` in the customer service transaction; verify profile-only and status-only updates both produce exactly `CUSTOMER_UPDATED`, and audit persistence failure rolls back registration or update with PostgreSQL integration tests. (audit-trail: Audit supported successful business mutations; Audit persistence is atomic with the business mutation)
+- [x] 3.2 Record `ACCOUNT_CREATED` and `ACCOUNT_STATUS_UPDATED` in the account service transaction; verify successful account creation/status changes produce one matching event and audit persistence failure rolls back account and ledger-account mapping changes. (audit-trail: Audit supported successful business mutations; Audit persistence is atomic with the business mutation)
 
 ## 4. Financial audit integration and change verification
 

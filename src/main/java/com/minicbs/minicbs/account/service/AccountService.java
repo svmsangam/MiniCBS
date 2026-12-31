@@ -15,6 +15,9 @@ import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import com.minicbs.minicbs.operations.logging.OperationLog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -38,15 +41,18 @@ public class AccountService {
     private final LedgerAccountRepository ledgerAccountRepository;
     private final CustomerRepository customerRepository;
     private final Clock clock;
+    private final AuditService auditService;
 
     public AccountService(AccountRepository accountRepository,
                           LedgerAccountRepository ledgerAccountRepository,
                           CustomerRepository customerRepository,
-                          Clock clock) {
+                          Clock clock,
+                          AuditService auditService) {
         this.accountRepository = accountRepository;
         this.ledgerAccountRepository = ledgerAccountRepository;
         this.customerRepository = customerRepository;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -81,6 +87,7 @@ public class AccountService {
         ledgerAccount.setCode("CUSTOMER-" + savedAccount.getId());
         ledgerAccount.setAccountType(LedgerAccountType.CUSTOMER);
         ledgerAccountRepository.saveAndFlush(ledgerAccount);
+        auditService.record(AuditEventType.ACCOUNT_CREATED, AuditEntityType.ACCOUNT, savedAccount.getId());
 
         OperationLog.infoAfterCommit(log, "account.create", "committed",
                 "accountId=" + savedAccount.getId() + " customerId=" + customerId
@@ -140,6 +147,7 @@ public class AccountService {
                     "reason=version_conflict accountId=" + accountId);
             throw new AccountConflictException("The account was changed by another request. Reload it and retry.");
         }
+        auditService.record(AuditEventType.ACCOUNT_STATUS_UPDATED, AuditEntityType.ACCOUNT, saved.getId());
         OperationLog.infoAfterCommit(log, "account.changeStatus", "committed",
                 "accountId=" + saved.getId() + " status=" + saved.getStatus());
         return new AccountResponse(saved);

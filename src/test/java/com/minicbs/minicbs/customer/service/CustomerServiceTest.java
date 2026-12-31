@@ -6,6 +6,9 @@ import com.minicbs.minicbs.customer.dto.UpdateCustomerRequest;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,12 +35,14 @@ class CustomerServiceTest {
 
     @Mock
     private CustomerRepository customerRepository;
+    @Mock
+    private AuditService auditService;
 
     private CustomerService customerService;
 
     @BeforeEach
     void setUp() {
-        customerService = new CustomerService(customerRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+        customerService = new CustomerService(customerRepository, Clock.fixed(NOW, ZoneOffset.UTC), auditService);
     }
 
     @Test
@@ -64,6 +69,7 @@ class CustomerServiceTest {
         assertEquals(NOW, response.getUpdatedAt());
         assertEquals(0L, response.getVersion());
         verify(customerRepository).saveAndFlush(any(Customer.class));
+        verify(auditService).record(AuditEventType.CUSTOMER_REGISTERED, AuditEntityType.CUSTOMER, 41L);
     }
 
     @Test
@@ -98,5 +104,6 @@ class CustomerServiceTest {
         assertEquals(4L, response.getVersion());
         assertTrue(response.getUpdatedAt().isAfter(response.getCreatedAt()));
         verify(customerRepository).saveAndFlush(existing);
+        verify(auditService).record(AuditEventType.CUSTOMER_UPDATED, AuditEntityType.CUSTOMER, 42L);
     }
 }

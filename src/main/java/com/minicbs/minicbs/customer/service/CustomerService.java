@@ -8,6 +8,9 @@ import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.exception.CustomerVersionConflictException;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import com.minicbs.minicbs.operations.logging.OperationLog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -24,10 +27,13 @@ public class CustomerService {
 
     private final CustomerRepository customerRepository;
     private final Clock clock;
+    private final AuditService auditService;
 
-    public CustomerService(CustomerRepository customerRepository, Clock customerClock) {
+    public CustomerService(CustomerRepository customerRepository, Clock customerClock,
+                           AuditService auditService) {
         this.customerRepository = customerRepository;
         this.clock = customerClock;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -45,6 +51,7 @@ public class CustomerService {
         customer.setCreatedAt(now);
         customer.setUpdatedAt(now);
         Customer saved = customerRepository.saveAndFlush(customer);
+        auditService.record(AuditEventType.CUSTOMER_REGISTERED, AuditEntityType.CUSTOMER, saved.getId());
         OperationLog.infoAfterCommit(log, "customer.register", "committed",
                 "customerId=" + saved.getId());
         return new CustomerResponse(saved);
@@ -88,6 +95,7 @@ public class CustomerService {
         customer.setUpdatedAt(currentTimestamp());
 
         Customer updated = customerRepository.saveAndFlush(customer);
+        auditService.record(AuditEventType.CUSTOMER_UPDATED, AuditEntityType.CUSTOMER, updated.getId());
         OperationLog.infoAfterCommit(log, "customer.update", "committed",
                 "customerId=" + updated.getId() + " status=" + updated.getStatus());
         return new CustomerResponse(updated);

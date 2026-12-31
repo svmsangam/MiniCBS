@@ -12,6 +12,9 @@ import com.minicbs.minicbs.account.entity.LedgerAccount;
 import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -40,13 +43,14 @@ class AccountServiceTest {
     @Mock private AccountRepository accountRepository;
     @Mock private LedgerAccountRepository ledgerAccountRepository;
     @Mock private CustomerRepository customerRepository;
+    @Mock private AuditService auditService;
 
     private AccountService accountService;
 
     @BeforeEach
     void setUp() {
         accountService = new AccountService(accountRepository, ledgerAccountRepository, customerRepository,
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                Clock.fixed(NOW, ZoneOffset.UTC), auditService);
     }
 
     @Test
@@ -81,6 +85,7 @@ class AccountServiceTest {
         assertEquals("CUSTOMER-51", ledgerAccount.getCode());
         assertEquals(com.minicbs.minicbs.account.entity.LedgerAccountType.CUSTOMER,
                 ledgerAccount.getAccountType());
+        verify(auditService).record(AuditEventType.ACCOUNT_CREATED, AuditEntityType.ACCOUNT, 51L);
     }
 
     @Test
@@ -102,6 +107,7 @@ class AccountServiceTest {
 
         verify(accountRepository).saveAndFlush(any(Account.class));
         verify(ledgerAccountRepository).saveAndFlush(any(LedgerAccount.class));
+        verify(auditService, never()).record(any(), any(), any());
     }
 
     @Test
@@ -111,6 +117,7 @@ class AccountServiceTest {
 
         assertThrows(AccountConflictException.class, () -> accountService.create(25L, AccountType.CURRENT));
         verify(accountRepository, never()).saveAndFlush(any(Account.class));
+        verify(auditService, never()).record(any(), any(), any());
     }
 
     @Test
@@ -124,6 +131,7 @@ class AccountServiceTest {
                 () -> accountService.changeStatus(51L, AccountStatus.ACTIVE, 3L));
         assertEquals(AccountStatus.SUSPENDED, account.getStatus());
         verify(accountRepository, never()).saveAndFlush(any(Account.class));
+        verify(auditService, never()).record(any(), any(), any());
     }
 
     @Test
@@ -141,6 +149,7 @@ class AccountServiceTest {
         assertEquals(new BigDecimal("120.50"), response.getBalance());
         assertEquals(NOW, response.getUpdatedAt());
         assertEquals(4L, response.getVersion());
+        verify(auditService).record(AuditEventType.ACCOUNT_STATUS_UPDATED, AuditEntityType.ACCOUNT, 51L);
     }
 
     @Test
@@ -151,6 +160,7 @@ class AccountServiceTest {
         assertThrows(AccountConflictException.class,
                 () -> accountService.changeStatus(51L, AccountStatus.SUSPENDED, 2L));
         verify(accountRepository, never()).saveAndFlush(any(Account.class));
+        verify(auditService, never()).record(any(), any(), any());
     }
 
     @Test
