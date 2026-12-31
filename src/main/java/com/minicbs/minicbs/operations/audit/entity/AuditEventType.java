@@ -1,0 +1,12 @@
+package com.minicbs.minicbs.operations.audit.entity;
+
+public enum AuditEventType {
+    CUSTOMER_REGISTERED,
+    CUSTOMER_UPDATED,
+    ACCOUNT_CREATED,
+    ACCOUNT_STATUS_UPDATED,
+    DEPOSIT_COMPLETED,
+    WITHDRAWAL_COMPLETED,
+    TRANSFER_COMPLETED,
+    TRANSACTION_REVERSED
+}

@@ -7,7 +7,7 @@
 
 ## 2. Persistent audit event foundation
 
-- [ ] 2.1 Add the Liquibase audit table, entity, and insert/read persistence support for event type, entity type/reference, occurrence time, optional actor, and optional correlation ID; verify PostgreSQL migration and Hibernate validation, and verify stored records omit business payloads and have no application update/delete path. (audit-trail: Audit events retain minimal identifying context and are append-only)
+- [x] 2.1 Add the Liquibase audit table, entity, and insert/read persistence support for event type, entity type/reference, occurrence time, optional actor, and optional correlation ID; verify PostgreSQL migration and Hibernate validation, and verify stored records omit business payloads and have no application update/delete path. (audit-trail: Audit events retain minimal identifying context and are append-only)
 - [ ] 2.2 Add the transaction-bound audit service and verify it requires an existing transaction, propagates persistence failures, and captures available correlation context without treating it as actor identity. (audit-trail: Audit events retain minimal identifying context and are append-only; Audit persistence is atomic with the business mutation)
 
 ## 3. Customer and account audit integration
