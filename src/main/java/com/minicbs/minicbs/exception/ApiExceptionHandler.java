@@ -4,8 +4,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -23,10 +22,9 @@ import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+@Slf4j
 @RestControllerAdvice
 public class ApiExceptionHandler {
-
-    private static final Logger logger = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleValidationFailure(MethodArgumentNotValidException exception) {
@@ -94,10 +92,10 @@ public class ApiExceptionHandler {
     public ProblemDetail handleUnexpectedException(Exception exception) {
         HttpServletRequest request = currentRequest();
         if (request != null) {
-            logger.error("operation=request.handle outcome=unexpected_failure method={} path={}",
+            log.error("operation=request.handle outcome=unexpected_failure method={} path={}",
                     request.getMethod(), request.getRequestURI(), exception);
         } else {
-            logger.error("operation=request.handle outcome=unexpected_failure", exception);
+            log.error("operation=request.handle outcome=unexpected_failure", exception);
         }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.INTERNAL_SERVER_ERROR,
@@ -112,7 +110,7 @@ public class ApiExceptionHandler {
         if (request != null) {
             details += " method=" + request.getMethod() + " path=" + request.getRequestURI();
         }
-        OperationLog.warn(logger, "request.handle", "rejected", details);
+        OperationLog.warn(log, "request.handle", "rejected", details);
     }
 
     private HttpServletRequest currentRequest() {

@@ -21,9 +21,8 @@ import com.minicbs.minicbs.transaction.exception.TransactionValidationException;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository;
 import com.minicbs.minicbs.transaction.repository.FinancialTransactionRepository.TransactionAccountProjection;
 import com.minicbs.minicbs.transaction.repository.LedgerEntryRepository;
+import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -47,10 +46,10 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 public class FinancialTransactionService {
 
-    private static final Logger logger = LoggerFactory.getLogger(FinancialTransactionService.class);
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("99999999999999999.99");
     private static final String CLEARING_CODE = "CASH_CLEARING";
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 255;
@@ -89,7 +88,7 @@ public class FinancialTransactionService {
     }
 
     public FinancialTransactionResponse deposit(String idempotencyKey, Long accountId, BigDecimal amount) {
-        OperationLog.debug(logger, "financial.deposit", "started", "accountId=" + accountId);
+        OperationLog.debug(log, "financial.deposit", "started", "accountId=" + accountId);
         try {
             String validatedKey = validateIdempotencyKey(idempotencyKey);
             BigDecimal normalizedAmount = validateAmount(amount);
@@ -98,7 +97,7 @@ public class FinancialTransactionService {
                     () -> depositInternal(accountId, normalizedAmount, validatedKey, fingerprint));
         } catch (TransactionValidationException | TransactionConflictException
                  | AccountNotFoundException exception) {
-            OperationLog.warn(logger, "financial.deposit", "rejected",
+            OperationLog.warn(log, "financial.deposit", "rejected",
                     "accountId=" + accountId + " reason=" + rejectionReason(exception));
             throw exception;
         }
@@ -142,13 +141,13 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
-        OperationLog.infoAfterCommit(logger, "financial.deposit", "committed",
+        OperationLog.infoAfterCommit(log, "financial.deposit", "committed",
                 "transactionId=" + savedTransaction.getId() + " accountId=" + accountId);
         return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
     }
 
     public FinancialTransactionResponse withdraw(String idempotencyKey, Long accountId, BigDecimal amount) {
-        OperationLog.debug(logger, "financial.withdraw", "started", "accountId=" + accountId);
+        OperationLog.debug(log, "financial.withdraw", "started", "accountId=" + accountId);
         try {
             String validatedKey = validateIdempotencyKey(idempotencyKey);
             BigDecimal normalizedAmount = validateAmount(amount);
@@ -157,7 +156,7 @@ public class FinancialTransactionService {
                     () -> withdrawInternal(accountId, normalizedAmount, validatedKey, fingerprint));
         } catch (TransactionValidationException | TransactionConflictException
                  | AccountNotFoundException exception) {
-            OperationLog.warn(logger, "financial.withdraw", "rejected",
+            OperationLog.warn(log, "financial.withdraw", "rejected",
                     "accountId=" + accountId + " reason=" + rejectionReason(exception));
             throw exception;
         }
@@ -198,14 +197,14 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
-        OperationLog.infoAfterCommit(logger, "financial.withdraw", "committed",
+        OperationLog.infoAfterCommit(log, "financial.withdraw", "committed",
                 "transactionId=" + savedTransaction.getId() + " accountId=" + accountId);
         return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
     }
 
     public FinancialTransactionResponse transfer(String idempotencyKey, Long sourceAccountId,
                                                  Long destinationAccountId, BigDecimal amount) {
-        OperationLog.debug(logger, "financial.transfer", "started",
+        OperationLog.debug(log, "financial.transfer", "started",
                 "sourceAccountId=" + sourceAccountId + " destinationAccountId=" + destinationAccountId);
         try {
             String validatedKey = validateIdempotencyKey(idempotencyKey);
@@ -220,7 +219,7 @@ public class FinancialTransactionService {
                             validatedKey, fingerprint));
         } catch (TransactionValidationException | TransactionConflictException
                  | AccountNotFoundException exception) {
-            OperationLog.warn(logger, "financial.transfer", "rejected",
+            OperationLog.warn(log, "financial.transfer", "rejected",
                     "sourceAccountId=" + sourceAccountId + " destinationAccountId=" + destinationAccountId
                             + " reason=" + rejectionReason(exception));
             throw exception;
@@ -287,7 +286,7 @@ public class FinancialTransactionService {
 
         accountRepository.saveAllAndFlush(List.of(sourceAccount, destinationAccount));
         verifyBalanced(savedTransaction);
-        OperationLog.infoAfterCommit(logger, "financial.transfer", "committed",
+        OperationLog.infoAfterCommit(log, "financial.transfer", "committed",
                 "transactionId=" + savedTransaction.getId() + " sourceAccountId=" + sourceAccountId
                         + " destinationAccountId=" + destinationAccountId);
         return new FinancialTransactionResponse(savedTransaction,
@@ -295,7 +294,7 @@ public class FinancialTransactionService {
     }
 
     public FinancialTransactionResponse reverse(Long transactionId) {
-        OperationLog.debug(logger, "financial.reverse", "started", "transactionId=" + transactionId);
+        OperationLog.debug(log, "financial.reverse", "started", "transactionId=" + transactionId);
         try {
             FinancialTransactionResponse response;
             try {
@@ -309,7 +308,7 @@ public class FinancialTransactionService {
             return Objects.requireNonNull(response, "Financial transaction reversal returned no response.");
         } catch (TransactionNotFoundException | TransactionConflictException
                  | AccountNotFoundException exception) {
-            OperationLog.warn(logger, "financial.reverse", "rejected",
+            OperationLog.warn(log, "financial.reverse", "rejected",
                     "transactionId=" + transactionId + " reason=" + rejectionReason(exception));
             throw exception;
         }
@@ -408,7 +407,7 @@ public class FinancialTransactionService {
         ledgerEntryRepository.saveAllAndFlush(reversalEntries);
         accountRepository.saveAllAndFlush(updatedAccounts);
         verifyBalanced(savedReversal);
-        OperationLog.infoAfterCommit(logger, "financial.reverse", "committed",
+        OperationLog.infoAfterCommit(log, "financial.reverse", "committed",
                 "reversalTransactionId=" + savedReversal.getId()
                         + " originalTransactionId=" + transactionId
                         + " accountIds=" + affectedAccountIds);
@@ -430,10 +429,10 @@ public class FinancialTransactionService {
         try {
             FinancialTransaction transaction = transactionRepository.findById(transactionId)
                     .orElseThrow(() -> new TransactionNotFoundException(transactionId));
-            OperationLog.debug(logger, "financial.findById", "found", "transactionId=" + transactionId);
+            OperationLog.debug(log, "financial.findById", "found", "transactionId=" + transactionId);
             return toResponse(transaction);
         } catch (TransactionNotFoundException exception) {
-            OperationLog.warn(logger, "financial.findById", "rejected",
+            OperationLog.warn(log, "financial.findById", "rejected",
                     "transactionId=" + transactionId + " reason=transaction_not_found");
             throw exception;
         }
@@ -457,14 +456,14 @@ public class FinancialTransactionService {
                             affectedAccountIdsByTransaction.getOrDefault(
                                     transaction.getId(), List.of())))
                     .toList();
-            OperationLog.debug(logger, "financial.history", "found",
+            OperationLog.debug(log, "financial.history", "found",
                     "accountId=" + accountId + " page=" + page + " size=" + size
                             + " totalElements=" + transactionPage.getTotalElements());
             return new FinancialTransactionHistoryResponse(content, transactionPage.getNumber(),
                     transactionPage.getSize(), transactionPage.getTotalElements(),
                     transactionPage.getTotalPages());
         } catch (TransactionValidationException | AccountNotFoundException exception) {
-            OperationLog.warn(logger, "financial.history", "rejected",
+            OperationLog.warn(log, "financial.history", "rejected",
                     "accountId=" + accountId + " page=" + page + " size=" + size
                             + " reason=" + rejectionReason(exception));
             throw exception;
@@ -503,7 +502,7 @@ public class FinancialTransactionService {
         if (!existing.getRequestFingerprint().equals(fingerprint)) {
             throw new TransactionConflictException(IDEMPOTENCY_MISMATCH_MESSAGE);
         }
-        OperationLog.debug(logger, operationName, "idempotent_replay",
+        OperationLog.debug(log, operationName, "idempotent_replay",
                 "transactionId=" + existing.getId());
         return toResponse(existing);
     }

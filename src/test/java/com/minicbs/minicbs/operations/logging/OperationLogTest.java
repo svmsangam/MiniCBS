@@ -65,5 +65,12 @@ class OperationLogTest {
         rollbackSynchronizations.get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
 
         assertTrue(appender.list.isEmpty());
+
+        TransactionSynchronizationManager.clearSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+
+        OperationLog.infoAfterCommit(logger, "test.operation", "committed", "entityId=9");
+
+        assertTrue(appender.list.isEmpty());
     }
 }
