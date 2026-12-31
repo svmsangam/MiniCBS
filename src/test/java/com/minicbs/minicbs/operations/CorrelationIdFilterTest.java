@@ -227,8 +227,10 @@ class CorrelationIdFilterTest {
             mockMvc.perform(get("/test/mdc").header(HEADER, "next-id"))
                     .andExpect(status().isOk());
 
-            assertFalse(appender.list.isEmpty());
-            ILoggingEvent failureLog = appender.list.get(appender.list.size() - 1);
+            assertEquals(1, appender.list.size());
+            ILoggingEvent failureLog = appender.list.get(0);
+            assertEquals(ch.qos.logback.classic.Level.ERROR, failureLog.getLevel());
+            assertTrue(failureLog.getFormattedMessage().contains("outcome=unexpected_failure"));
             assertEquals("logged-exception-id", failureLog.getMDCPropertyMap().get(MDC_KEY));
         } finally {
             logger.detachAppender(appender);
