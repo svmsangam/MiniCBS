@@ -4,7 +4,7 @@
 
 - Project: Mini Core Banking System
 - Current Phase: Phase 4 — Banking Operations
-- Overall Status: Phase 3 complete. Phase 4 Logging and Audit Infrastructure is complete and verified: request correlation ID handling, diagnostic logging, persistent audit foundation, and audit integration for customer, account, and financial transaction mutations. Full Maven verification passed 236/236 tests against isolated PostgreSQL database `minicbs_test`, and strict OpenSpec validation passed 5/5. The remaining Phase 4 operations features have not started. Developer review and OpenSpec archive remain pending approval.
+- Overall Status: Phase 3 complete. Phase 4 Logging and Audit Infrastructure is complete and verified: request correlation ID handling, diagnostic logging, persistent audit foundation, and audit integration for customer, account, and financial transaction mutations. Full Maven verification passed 236/236 tests against isolated PostgreSQL database `minicbs_test`, and strict OpenSpec validation passed 5/5. The remaining Phase 4 operations features have not started. The Logging and Audit Infrastructure OpenSpec change has been archived.
 - Last Updated: 2026-12-31
 
 ## Phase Overview
@@ -284,7 +284,7 @@ Status: In Progress. The foundational Logging and Audit Infrastructure OpenSpec 
 
 ### Completed — Logging and Audit Infrastructure
 
-Status: Complete and verified. OpenSpec change `openspec/changes/phase-4-logging-audit-infrastructure` remains unarchived pending explicit developer approval.
+Status: Complete and verified. OpenSpec change `phase-4-logging-audit-infrastructure` has been archived.
 
 #### Implemented
 
@@ -314,7 +314,7 @@ The following agreed Phase 4 features remain not started:
 
 ### Next recommended task
 
-- Obtain developer review and approval for the completed Logging and Audit Infrastructure and its OpenSpec archive; after approval, proceed to the next remaining Phase 4 feature only with explicit developer approval, starting with transaction status tracking.
+- Implement transaction status tracking, the next agreed Phase 4 feature, after explicit developer approval.
 
 ## Phase 5 — Testing and Final Review
 
@@ -339,7 +339,7 @@ Status: Not Started.
 - Phase 1 foundation and Phase 2 customer/account management are complete.
 - Phase 3 financial transaction engine is complete: ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
 - Phase 3 final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
-- Phase 4 Logging and Audit Infrastructure is complete and verified: full Maven `verify` passed 236/236 tests against isolated PostgreSQL `minicbs_test`, and `openspec validate --all --strict` passed 5/5. Request correlation, diagnostic logging, persistent audit foundation, and customer/account/financial audit integration are implemented; the OpenSpec change remains unarchived pending approval.
-- The next step is developer review and approval for the Logging and Audit Infrastructure OpenSpec archive, then explicit approval before starting the remaining Phase 4 operations features (transaction status tracking, failed transaction investigation, reconciliation, operational dashboard, Linux operational scripts, and troubleshooting documentation).
+- Phase 4 Logging and Audit Infrastructure is complete and verified: full Maven `verify` passed 236/236 tests against isolated PostgreSQL `minicbs_test`, and `openspec validate --all --strict` passed 5/5. Request correlation, diagnostic logging, persistent audit foundation, and customer/account/financial audit integration are implemented; the OpenSpec change has been archived.
+- The next recommended task is transaction status tracking, the next agreed Phase 4 feature, after explicit developer approval. The remaining Phase 4 operations features are transaction status tracking, failed transaction investigation, reconciliation, operational dashboard, Linux operational scripts, and troubleshooting documentation.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.
