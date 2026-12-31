@@ -18,5 +18,5 @@
 ## 4. Financial audit integration and change verification
 
 - [x] 4.1 Record `DEPOSIT_COMPLETED`, `WITHDRAWAL_COMPLETED`, `TRANSFER_COMPLETED`, and `TRANSACTION_REVERSED` within the existing financial transaction boundary; verify successful operations produce one matching event, idempotent replays produce none, and audit failures leave balances, financial transactions, ledger entries, and audit rows unchanged. (audit-trail: Audit supported successful business mutations; Audit persistence is atomic with the business mutation)
-- [ ] 4.2 Run `mvnw.cmd -q verify` against the isolated PostgreSQL test database and `openspec validate --all --strict`; update `docs/PROGRESS.md` with implemented scope, actual verification results, unresolved issues, and the next recommended task.
+- [x] 4.2 Run `mvnw.cmd -q verify` against the isolated PostgreSQL test database and `openspec validate --all --strict`; update `docs/PROGRESS.md` with implemented scope, actual verification results, unresolved issues, and the next recommended task.
 
