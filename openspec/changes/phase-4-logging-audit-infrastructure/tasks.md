@@ -2,7 +2,7 @@
 
 ## 1. Request correlation and diagnostic logging
 
-- [ ] 1.1 Add synchronous HTTP correlation handling for validated or generated `X-Correlation-ID` values, response propagation, and MDC cleanup in guaranteed cleanup logic; verify accepted, absent, and malformed headers plus normal and exceptional requests on a reused thread with MockMvc/filter tests. (application-diagnostics: HTTP requests have a validated correlation identifier; Diagnostic logs carry isolated request context)
+- [x] 1.1 Add synchronous HTTP correlation handling for validated or generated `X-Correlation-ID` values, response propagation, and MDC cleanup in guaranteed cleanup logic; verify accepted, absent, and malformed headers plus normal and exceptional requests on a reused thread with MockMvc/filter tests. (application-diagnostics: HTTP requests have a validated correlation identifier; Diagnostic logs carry isolated request context)
 - [ ] 1.2 Apply the agreed DEBUG/INFO/WARN/ERROR policy and safe operation context across important customer, account, financial, and exception paths; verify correlation presence, expected rejections are not logged as unexpected errors, successful summaries occur only after commit, and unexpected exceptions are logged once with useful details. (application-diagnostics: Diagnostic logs use consistent levels and safe operation context)
 
 ## 2. Persistent audit event foundation
