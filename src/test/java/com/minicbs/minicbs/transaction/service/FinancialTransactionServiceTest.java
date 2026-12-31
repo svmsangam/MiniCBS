@@ -7,6 +7,7 @@ import com.minicbs.minicbs.account.entity.LedgerAccountType;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
 import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionHistoryResponse;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
 import com.minicbs.minicbs.transaction.entity.FinancialTransaction;
@@ -58,14 +59,15 @@ class FinancialTransactionServiceTest {
     @Mock private LedgerAccountRepository ledgerAccountRepository;
     @Mock private FinancialTransactionRepository transactionRepository;
     @Mock private LedgerEntryRepository ledgerEntryRepository;
+    @Mock private AuditService auditService;
 
     private FinancialTransactionService service;
 
     @BeforeEach
     void setUp() {
         service = new FinancialTransactionService(accountRepository, ledgerAccountRepository,
-                transactionRepository, ledgerEntryRepository, Clock.fixed(NOW, ZoneOffset.UTC),
-                new NoOpTransactionManager());
+                transactionRepository, ledgerEntryRepository, auditService,
+                Clock.fixed(NOW, ZoneOffset.UTC), new NoOpTransactionManager());
     }
 
     @Test

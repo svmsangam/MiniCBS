@@ -7,6 +7,9 @@ import com.minicbs.minicbs.account.entity.LedgerAccountType;
 import com.minicbs.minicbs.account.exception.AccountNotFoundException;
 import com.minicbs.minicbs.account.repository.AccountRepository;
 import com.minicbs.minicbs.account.repository.LedgerAccountRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
 import com.minicbs.minicbs.operations.logging.OperationLog;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionHistoryResponse;
 import com.minicbs.minicbs.transaction.dto.FinancialTransactionResponse;
@@ -66,6 +69,7 @@ public class FinancialTransactionService {
     private final LedgerAccountRepository ledgerAccountRepository;
     private final FinancialTransactionRepository transactionRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
+    private final AuditService auditService;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
     private final TransactionTemplate idempotencyResolutionTemplate;
@@ -74,12 +78,14 @@ public class FinancialTransactionService {
                                        LedgerAccountRepository ledgerAccountRepository,
                                        FinancialTransactionRepository transactionRepository,
                                        LedgerEntryRepository ledgerEntryRepository,
+                                       AuditService auditService,
                                        Clock clock,
                                        PlatformTransactionManager transactionManager) {
         this.accountRepository = accountRepository;
         this.ledgerAccountRepository = ledgerAccountRepository;
         this.transactionRepository = transactionRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
+        this.auditService = auditService;
         this.clock = clock;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.idempotencyResolutionTemplate = new TransactionTemplate(transactionManager);
@@ -141,6 +147,8 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
+        auditService.record(AuditEventType.DEPOSIT_COMPLETED,
+                AuditEntityType.FINANCIAL_TRANSACTION, savedTransaction.getId());
         OperationLog.infoAfterCommit(log, "financial.deposit", "committed",
                 "transactionId=" + savedTransaction.getId() + " accountId=" + accountId);
         return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
@@ -197,6 +205,8 @@ public class FinancialTransactionService {
 
         accountRepository.saveAndFlush(account);
         verifyBalanced(savedTransaction);
+        auditService.record(AuditEventType.WITHDRAWAL_COMPLETED,
+                AuditEntityType.FINANCIAL_TRANSACTION, savedTransaction.getId());
         OperationLog.infoAfterCommit(log, "financial.withdraw", "committed",
                 "transactionId=" + savedTransaction.getId() + " accountId=" + accountId);
         return new FinancialTransactionResponse(savedTransaction, List.of(accountId));
@@ -286,6 +296,8 @@ public class FinancialTransactionService {
 
         accountRepository.saveAllAndFlush(List.of(sourceAccount, destinationAccount));
         verifyBalanced(savedTransaction);
+        auditService.record(AuditEventType.TRANSFER_COMPLETED,
+                AuditEntityType.FINANCIAL_TRANSACTION, savedTransaction.getId());
         OperationLog.infoAfterCommit(log, "financial.transfer", "committed",
                 "transactionId=" + savedTransaction.getId() + " sourceAccountId=" + sourceAccountId
                         + " destinationAccountId=" + destinationAccountId);
@@ -407,6 +419,8 @@ public class FinancialTransactionService {
         ledgerEntryRepository.saveAllAndFlush(reversalEntries);
         accountRepository.saveAllAndFlush(updatedAccounts);
         verifyBalanced(savedReversal);
+        auditService.record(AuditEventType.TRANSACTION_REVERSED,
+                AuditEntityType.FINANCIAL_TRANSACTION, savedReversal.getId());
         OperationLog.infoAfterCommit(log, "financial.reverse", "committed",
                 "reversalTransactionId=" + savedReversal.getId()
                         + " originalTransactionId=" + transactionId
