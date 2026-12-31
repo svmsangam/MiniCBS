@@ -3,9 +3,9 @@
 ## Project Status
 
 - Project: Mini Core Banking System
-- Current Phase: Phase 3 — Financial Transaction Engine
-- Overall Status: Phase 3 complete; ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction verification, client idempotency, transaction detail/history retrieval, and compensating transaction reversal are implemented and verified. Full Maven `verify` passed 181/181 tests against isolated PostgreSQL database `minicbs_test` with successful WAR packaging and Spring Boot repackage; the existing `minicbs` database and seeded data were preserved. Developer review and OpenSpec archive remain pending approval; Phase 4 has not started.
-- Last Updated: 2026-12-29
+- Current Phase: Phase 4 — Banking Operations
+- Overall Status: Phase 3 complete. Phase 4 Logging and Audit Infrastructure is complete and verified: request correlation ID handling, diagnostic logging, persistent audit foundation, and audit integration for customer, account, and financial transaction mutations. Full Maven verification passed 236/236 tests against isolated PostgreSQL database `minicbs_test`, and strict OpenSpec validation passed 5/5. The remaining Phase 4 operations features have not started. The Logging and Audit Infrastructure OpenSpec change has been archived.
+- Last Updated: 2026-12-31
 
 ## Phase Overview
 
@@ -14,7 +14,7 @@
 | Phase 1 | Project Foundation | Complete |
 | Phase 2 | Customer and Account Management | Complete |
 | Phase 3 | Financial Transaction Engine | Complete — implementation, documentation, and verification tasks complete against PostgreSQL; OpenSpec archive pending developer approval |
-| Phase 4 | Banking Operations | Not Started |
+| Phase 4 | Banking Operations | In Progress — Logging and Audit Infrastructure complete and verified; remaining operations features not started |
 | Phase 5 | Testing and Final Review | Not Started |
 
 ## Phase 1 — Project Foundation
@@ -276,33 +276,45 @@ Status: Complete. Ledger foundation, deposit/withdrawal service operations, inte
 - [x] 5.3 Final Phase 3 documentation update and verification.
 
 ### Next recommended task
-- Obtain developer approval for independent Phase 3 review and OpenSpec archive; after approval, propose and start Phase 4 — Banking Operations only with explicit developer approval. Phase 4 begins with one foundational Logging and Audit Infrastructure OpenSpec change, followed by transaction status tracking, failed transaction investigation, reconciliation, operational dashboard, Linux operational scripts, and troubleshooting documentation.
+- Obtain developer approval for independent Phase 3 review and OpenSpec archive. Phase 4 has since started with the now-complete Logging and Audit Infrastructure; see the Phase 4 section for remaining work.
 
 ## Phase 4 — Banking Operations
 
-Status: Not Started.
+Status: In Progress. The foundational Logging and Audit Infrastructure OpenSpec change is complete and verified; the remaining Phase 4 operations features have not started.
 
-### Agreed Scope
+### Completed — Logging and Audit Infrastructure
 
-#### Foundational feature — Logging and Audit Infrastructure
+Status: Complete and verified. OpenSpec change `phase-4-logging-audit-infrastructure` has been archived.
 
-Treat this as one foundational OpenSpec change with two clearly separated responsibilities:
+#### Implemented
 
-- **Application diagnostic logging:** use the existing Spring Boot logging infrastructure (SLF4J/Logback), establish consistent conventions and log levels, add meaningful diagnostic logging for important operations, include transaction and correlation context where appropriate, log exceptions with useful detail, avoid sensitive or unnecessary personal/financial data, and support operational troubleshooting.
-- **Persistent audit logging:** record important business and operational events in PostgreSQL, capturing event type, entity/reference, timestamp and available actor/context information while preserving the distinction from diagnostic logs and considering transactional consistency and audit-record reliability.
+- **Request correlation:** Added a synchronous servlet filter that accepts valid caller-provided `X-Correlation-ID` headers, generates a UUID when absent, rejects malformed values with HTTP 400 before business processing, propagates the ID on responses, and stores it in SLF4J MDC with guaranteed cleanup after normal and exceptional requests. The value is tracing metadata only and is never treated as actor identity or authorization context.
+- **Diagnostic logging:** Established consistent SLF4J/Logback conventions using DEBUG for detailed troubleshooting, INFO for significant successful operations after commit, WARN for expected rejections or operationally useful recoverable conditions, and ERROR for unexpected technical failures. Added safe operation context across customer, account, financial, and centralized exception paths without logging sensitive payloads; unexpected exceptions are logged once at the handling boundary.
+- **Persistent audit foundation:** Added Liquibase changeset `004-create-audit-events.yaml` for `audit_events` with event type, entity type/reference, occurrence timestamp, optional actor reference, and optional correlation ID. Added the immutable append-only `AuditEvent` entity, insert/read repository surface with no application update/delete path, and transaction-bound `AuditService` using `Propagation.MANDATORY`, capturing MDC correlation context separately from actor identity and propagating persistence failures.
+- **Customer and account audit integration:** Recorded `CUSTOMER_REGISTERED` and `CUSTOMER_UPDATED` for successful customer registration and profile/status updates, and `ACCOUNT_CREATED` and `ACCOUNT_STATUS_UPDATED` for successful account creation and status changes. Business mutations and audit inserts share the same transaction; audit persistence failures roll back customer changes and account plus ledger-account mapping changes.
+- **Financial transaction audit integration:** Recorded `DEPOSIT_COMPLETED`, `WITHDRAWAL_COMPLETED`, `TRANSFER_COMPLETED`, and `TRANSACTION_REVERSED` inside the existing financial transaction boundary. Audit insert failures roll back account balances, financial transactions, ledger entries, and audit rows; rejected operations and idempotent replays create no audit events.
+- No new logging framework or dependency was introduced, and existing REST/JSP business behavior was preserved.
 
-No new logging framework or unnecessary dependencies are prescribed.
+#### Verification Results
 
-#### Remaining Phase 4 features
+- Full Maven verification: `./mvnw -q verify` against isolated PostgreSQL database `minicbs_test` passed with **236 tests, 0 failures, 0 errors, 0 skipped**.
+- Strict OpenSpec validation: `openspec validate --all --strict` passed with **5 passed, 0 failed**.
+- PostgreSQL-backed integration coverage verifies correlation ID handling and MDC cleanup, logging behavior, audit schema and append-only persistence, mandatory transaction participation, customer/account/financial audit event correctness, exclusion of reads/rejections/idempotent replays, and rollback of business and audit changes on audit persistence failure.
 
-- Transaction status tracking.
-- Failed transaction investigation.
-- Reconciliation.
-- Operational dashboard.
-- Linux startup, shutdown, health-check and log-inspection scripts.
-- Troubleshooting documentation.
+### Remaining Phase 4 Work
 
-No Phase 4 implementation has started.
+The following agreed Phase 4 features remain not started:
+
+- [ ] Transaction status tracking.
+- [ ] Failed transaction investigation.
+- [ ] Reconciliation.
+- [ ] Operational dashboard.
+- [ ] Linux startup, shutdown, health-check, and log-inspection scripts.
+- [ ] Troubleshooting documentation.
+
+### Next recommended task
+
+- Implement transaction status tracking, the next agreed Phase 4 feature, after explicit developer approval.
 
 ## Phase 5 — Testing and Final Review
 
@@ -326,7 +338,8 @@ Status: Not Started.
 
 - Phase 1 foundation and Phase 2 customer/account management are complete.
 - Phase 3 financial transaction engine is complete: ledger foundation, deposit/withdrawal and internal transfer service/REST operations, atomic rollback verification, concurrent transaction tests, client idempotency, transaction detail/account history retrieval, and compensating transaction reversal.
-- Final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
-- The next step is developer review and approval for OpenSpec archive, then explicit approval before proposing or starting Phase 4 — Banking Operations, starting with the combined Logging and Audit Infrastructure change (diagnostic logging and persistent auditing as separate responsibilities).
+- Phase 3 final Task 5.2 verification: full Maven `verify` executed from IntelliJ against isolated PostgreSQL `minicbs_test` passed 181/181 tests with BUILD SUCCESS and successful WAR packaging; `minicbs` seeded data was preserved. Task 5.3 documentation and OpenSpec validation are complete.
+- Phase 4 Logging and Audit Infrastructure is complete and verified: full Maven `verify` passed 236/236 tests against isolated PostgreSQL `minicbs_test`, and `openspec validate --all --strict` passed 5/5. Request correlation, diagnostic logging, persistent audit foundation, and customer/account/financial audit integration are implemented; the OpenSpec change has been archived.
+- The next recommended task is transaction status tracking, the next agreed Phase 4 feature, after explicit developer approval. The remaining Phase 4 operations features are transaction status tracking, failed transaction investigation, reconciliation, operational dashboard, Linux operational scripts, and troubleshooting documentation.
 - Foundation startup and health endpoint have been verified.
 - All later implementation tasks require explicit developer approval before proceeding.

@@ -15,6 +15,11 @@ import com.minicbs.minicbs.customer.entity.Customer;
 import com.minicbs.minicbs.customer.entity.CustomerStatus;
 import com.minicbs.minicbs.customer.exception.CustomerNotFoundException;
 import com.minicbs.minicbs.customer.repository.CustomerRepository;
+import com.minicbs.minicbs.operations.audit.entity.AuditEntityType;
+import com.minicbs.minicbs.operations.audit.entity.AuditEventType;
+import com.minicbs.minicbs.operations.audit.service.AuditService;
+import com.minicbs.minicbs.operations.logging.OperationLog;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +31,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Objects;
 
+@Slf4j
 @Service
 public class AccountService {
 
@@ -35,22 +41,33 @@ public class AccountService {
     private final LedgerAccountRepository ledgerAccountRepository;
     private final CustomerRepository customerRepository;
     private final Clock clock;
+    private final AuditService auditService;
 
     public AccountService(AccountRepository accountRepository,
                           LedgerAccountRepository ledgerAccountRepository,
                           CustomerRepository customerRepository,
-                          Clock clock) {
+                          Clock clock,
+                          AuditService auditService) {
         this.accountRepository = accountRepository;
         this.ledgerAccountRepository = ledgerAccountRepository;
         this.customerRepository = customerRepository;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     @Transactional
     public AccountResponse create(Long customerId, AccountType type) {
+        OperationLog.debug(log, "account.create", "started",
+                "customerId=" + customerId + " type=" + type);
         Customer customer = customerRepository.findByIdForUpdate(customerId)
-                .orElseThrow(() -> new CustomerNotFoundException(customerId));
+                .orElseGet(() -> {
+                    OperationLog.warn(log, "account.create", "rejected",
+                            "reason=customer_not_found customerId=" + customerId);
+                    throw new CustomerNotFoundException(customerId);
+                });
         if (customer.getStatus() != CustomerStatus.ACTIVE) {
+            OperationLog.warn(log, "account.create", "rejected",
+                    "reason=customer_inactive customerId=" + customerId);
             throw new AccountConflictException("An account can only be opened for an active customer.");
         }
 
@@ -70,48 +87,79 @@ public class AccountService {
         ledgerAccount.setCode("CUSTOMER-" + savedAccount.getId());
         ledgerAccount.setAccountType(LedgerAccountType.CUSTOMER);
         ledgerAccountRepository.saveAndFlush(ledgerAccount);
+        auditService.record(AuditEventType.ACCOUNT_CREATED, AuditEntityType.ACCOUNT, savedAccount.getId());
 
+        OperationLog.infoAfterCommit(log, "account.create", "committed",
+                "accountId=" + savedAccount.getId() + " customerId=" + customerId
+                        + " type=" + savedAccount.getType());
         return new AccountResponse(savedAccount);
     }
 
     @Transactional(readOnly = true)
     public AccountResponse findById(Long accountId) {
-        return new AccountResponse(findAccount(accountId));
+        Account account = findAccount(accountId, "account.findById");
+        OperationLog.debug(log, "account.findById", "found", "accountId=" + accountId);
+        return new AccountResponse(account);
     }
 
     @Transactional(readOnly = true)
     public AccountBalanceResponse findBalance(Long accountId) {
-        Account account = findAccount(accountId);
+        Account account = findAccount(accountId, "account.findBalance");
+        OperationLog.debug(log, "account.findBalance", "found", "accountId=" + accountId);
         return new AccountBalanceResponse(account.getId(), account.getBalance());
     }
 
     @Transactional
     public AccountResponse changeStatus(Long accountId, AccountStatus requestedStatus, Long expectedVersion) {
-        Account account = findAccount(accountId);
+        OperationLog.debug(log, "account.changeStatus", "started",
+                "accountId=" + accountId + " requestedStatus=" + requestedStatus);
+        Account account = findAccount(accountId, "account.changeStatus");
         if (!Objects.equals(account.getVersion(), expectedVersion)) {
+            OperationLog.warn(log, "account.changeStatus", "rejected",
+                    "reason=version_conflict accountId=" + accountId);
             throw new AccountConflictException("The account was changed by another request. Reload it and retry.");
         }
 
         if (requestedStatus == AccountStatus.ACTIVE) {
-            Customer customer = customerRepository.findByIdForUpdate(account.getCustomer().getId())
-                    .orElseThrow(() -> new CustomerNotFoundException(account.getCustomer().getId()));
+            Long customerId = account.getCustomer().getId();
+            Customer customer = customerRepository.findByIdForUpdate(customerId)
+                    .orElseGet(() -> {
+                        OperationLog.warn(log, "account.changeStatus", "rejected",
+                                "reason=customer_not_found accountId=" + accountId
+                                        + " customerId=" + customerId);
+                        throw new CustomerNotFoundException(customerId);
+                    });
             if (customer.getStatus() != CustomerStatus.ACTIVE) {
+                OperationLog.warn(log, "account.changeStatus", "rejected",
+                        "reason=customer_inactive accountId=" + accountId
+                                + " customerId=" + customerId);
                 throw new AccountConflictException("An account cannot be activated while its customer is inactive.");
             }
         }
 
         account.setStatus(requestedStatus);
         account.setUpdatedAt(currentTimestamp());
+        Account saved;
         try {
-            return new AccountResponse(accountRepository.saveAndFlush(account));
+            saved = accountRepository.saveAndFlush(account);
         } catch (OptimisticLockingFailureException exception) {
+            OperationLog.warn(log, "account.changeStatus", "rejected",
+                    "reason=version_conflict accountId=" + accountId);
             throw new AccountConflictException("The account was changed by another request. Reload it and retry.");
         }
+        auditService.record(AuditEventType.ACCOUNT_STATUS_UPDATED, AuditEntityType.ACCOUNT, saved.getId());
+        OperationLog.infoAfterCommit(log, "account.changeStatus", "committed",
+                "accountId=" + saved.getId() + " status=" + saved.getStatus());
+        return new AccountResponse(saved);
     }
 
-    private Account findAccount(Long accountId) {
+    private Account findAccount(Long accountId, String operation) {
         return accountRepository.findById(accountId)
-                .orElseThrow(() -> new AccountNotFoundException(accountId));
+                .orElseGet(() -> {
+                    OperationLog.warn(log, operation, "rejected",
+                            "reason=not_found accountId=" + accountId);
+                    throw new AccountNotFoundException(accountId);
+                });
     }
 
     private String formatAccountNumber(Long sequenceValue) {
